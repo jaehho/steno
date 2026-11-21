@@ -1,0 +1,376 @@
+"""`steno listen`: the listener with no window, and its shadow mode.
+
+No audio, network or bus. The shadow engine opens nothing by design,
+the real engine's capture is faked as in test_consent, and the one
+run of the command puts a fake `pactl` on PATH.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from steno import listener, session
+from steno.detect import MeetingEvent, RecordingStream
+from steno.events import (
+    EngineError,
+    MeetingDiscarded,
+    MeetingEnded,
+    MeetingKept,
+    MeetingStarted,
+    NotesStatus,
+    StatusChanged,
+    SummaryReady,
+)
+from steno.notesjob import NotesPhase, NotesState
+
+APP = "ZOOM VoiceEngine"
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def feed(engine: session.Engine, steps: tuple[str, ...]) -> None:
+    """Detector events ("start"/"end") and commands, in order."""
+
+    async def scenario():
+        for step in steps:
+            if step in {"start", "end"}:
+                await engine._on_detect(MeetingEvent(step, APP))
+            elif step == "toggle":
+                await engine._on_command("start")
+            else:
+                await engine._on_command(step)
+        await asyncio.gather(*engine._finishers)
+
+    asyncio.run(scenario())
+
+
+def feed_real(engine: session.Engine, steps: tuple[str, ...]) -> None:
+    """The same, with the real engine's capture and notes job faked."""
+
+    async def opened():
+        return "fake-device"
+
+    async def idle(*_a, **_kw):
+        return None
+
+    with mock.patch.object(session, "capture_mic", opened), \
+         mock.patch.object(session, "default_sink_monitor", opened), \
+         mock.patch.object(engine, "_record_mic", idle), \
+         mock.patch.object(engine, "_stream_them", idle), \
+         mock.patch.object(engine, "_pump", idle), \
+         mock.patch.object(engine, "_run_notes_job", idle):
+        feed(engine, steps)
+
+
+def meeting_events(events: list) -> list[tuple]:
+    """What each meeting did: started (and whether kept), kept, ended,
+    deleted."""
+    said = []
+    for e in events:
+        if isinstance(e, MeetingStarted):
+            said.append(("started", e.app, e.manual, e.keep_at_end))
+        elif isinstance(e, MeetingKept):
+            said.append(("kept", e.app))
+        elif isinstance(e, MeetingEnded):
+            said.append(("ended",))
+        elif isinstance(e, MeetingDiscarded):
+            said.append(("deleted", e.app))
+    return said
+
+
+class TestShadowEngine(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.mode = "auto"
+
+    def engine(
+        self,
+        kind: type[session.Engine] = listener.ShadowEngine,
+        root: Path | None = None,
+    ):
+        events: list = []
+        made = kind(
+            emit=events.append, root=root or self.tmp / "sessions",
+            brief_path=self.tmp / "brief.md", model="m",
+            consent=lambda: self.mode,
+        )
+        return made, events
+
+    def test_decides_as_the_engine_does(self):
+        """Every path through consent, keep, Don't record and a start by
+        hand ends the same way in the shadow as in the real engine."""
+        paths = [
+            ("start", "end"),
+            ("start", "discard", "end"),
+            ("toggle", "end", "stop"),
+            ("start", "keep", "end"),
+        ]
+        for mode in ("auto", "ask"):
+            for steps in paths:
+                with self.subTest(mode=mode, steps=steps):
+                    self.mode = mode
+                    real, real_events = self.engine(
+                        session.Engine, self.tmp / f"real-{mode}-{len(steps)}"
+                    )
+                    shadow, shadow_events = self.engine()
+                    feed_real(real, steps)
+                    feed(shadow, steps)
+                    self.assertEqual(
+                        meeting_events(shadow_events),
+                        meeting_events(real_events),
+                    )
+
+    def test_records_and_writes_nothing(self):
+        shadow, events = self.engine()
+        with self.assertLogs("steno.listen") as said:
+            feed(shadow, ("start", "end"))
+        self.assertFalse((self.tmp / "sessions").exists())
+        [started] = [e for e in events if isinstance(e, MeetingStarted)]
+        self.assertEqual(started.session_dir.parent, self.tmp / "sessions")
+        self.assertIn("would start recording ZOOM VoiceEngine", said.output[0])
+        self.assertIn("would stop recording", said.output[1])
+        statuses = [e.status for e in events if isinstance(e, StatusChanged)]
+        self.assertEqual(statuses, ["recording", "finalizing", "idle"])
+        self.assertFalse(shadow.busy)
+
+    def test_ask_says_it_would_delete_a_call_nobody_kept(self):
+        self.mode = "ask"
+        self.tmp.joinpath("sessions").mkdir()
+        shadow, _events = self.engine()
+        with self.assertLogs("steno.listen") as said:
+            feed(shadow, ("start", "end"))
+        self.assertIn("deleted when the call ends unless Keep", said.output[0])
+        self.assertIn("would delete", said.output[1])
+        self.assertEqual(list(self.tmp.joinpath("sessions").iterdir()), [])
+
+
+class RecordingSinks:
+    def __init__(self):
+        self.said: list[tuple] = []
+        self.sinks = listener.Sinks(
+            publish=lambda *a: self.said.append(("publish", *a)),
+            notify=lambda n: self.said.append(("notify", n)),
+            withdraw=lambda i: self.said.append(("withdraw", i)),
+        )
+
+
+class TestListener(unittest.TestCase):
+    def setUp(self):
+        self.out = RecordingSinks()
+        self.recording = False
+        self.now = 1000.0
+        self.finished: list = []
+        self.listener = listener.Listener(
+            self.out.sinks,
+            is_recording=lambda: self.recording,
+            finish=self.finish,
+            clock=lambda: self.now,
+        )
+
+    def finish(self, event):
+        self.finished.append(event.session_dir)
+        return ""
+
+    def test_a_call_kept_only_if_you_say_so_offers_keep(self):
+        self.listener.on_event(
+            MeetingStarted(Path("/s/1"), APP, 0.0, False, False)
+        )
+        [(_, notice)] = self.out.said
+        self.assertEqual(notice.title, "Recording: keep it?")
+        self.assertEqual(notice.buttons, (
+            ("Keep", "keep-record"), ("Don't record", "discard-record"),
+        ))
+
+    def test_the_end_withdraws_the_recording_notice(self):
+        self.listener.on_event(MeetingEnded(Path("/s/1"), 60.0))
+        self.listener.on_event(MeetingDiscarded(Path("/s/1"), APP))
+        self.assertEqual(
+            self.out.said, [("withdraw", "recording")] * 2
+        )
+
+    def test_status_reaches_the_bar(self):
+        self.listener.on_event(StatusChanged("recording", APP))
+        self.assertEqual(self.out.said, [("publish", "recording", APP, None)])
+
+    def test_notes_say_nothing_over_a_new_recording(self):
+        running = NotesStatus(
+            session_dir=Path("/s/1"), state=NotesState.RUNNING,
+            phase=NotesPhase.TRANSCRIBING,
+        )
+        self.recording = True
+        self.listener.on_event(running)
+        self.assertEqual(self.out.said, [])
+        self.recording = False
+        self.listener.on_event(running)
+        self.assertEqual(self.out.said, [
+            ("publish", "finalizing", "Transcribing your side…", None)
+        ])
+
+    def test_a_room_kept_back_is_announced(self):
+        self.listener.on_event(NotesStatus(
+            session_dir=Path("/s/1"), state=NotesState.HELD,
+        ))
+        [(_, notice)] = self.out.said
+        self.assertEqual(
+            (notice.action, notice.target), ("open-session", "/s/1")
+        )
+
+    def test_errors_are_said_once_a_minute_and_retries_not_at_all(self):
+        self.listener.on_event(EngineError("deepgram", "stream error"))
+        self.listener.on_event(EngineError("summary", "no key"))
+        self.now += 30
+        self.listener.on_event(EngineError("summary", "no key"))
+        self.now += 31
+        self.listener.on_event(EngineError("summary", "no key"))
+        self.assertEqual(
+            [n.id for _, n in self.out.said], ["error-summary"] * 2
+        )
+
+    def test_a_summary_is_finished_then_announced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = Path(tmp)
+
+            async def scenario(requested):
+                self.listener.on_event(
+                    SummaryReady(meeting, "Standup", "body", requested=requested)
+                )
+                await self.listener.drain()
+
+            asyncio.run(scenario(False))
+            asyncio.run(scenario(True))
+        self.assertEqual(self.finished, [meeting, meeting])
+        [(_, notice)] = self.out.said
+        self.assertEqual(notice.title, "Standup")
+
+
+class TestTraces(unittest.TestCase):
+    def test_stream_changes(self):
+        before = {1: "zoom: counts", 2: "firefox: ignored"}
+        after = {2: "firefox: counts", 3: "steno: ignored"}
+        self.assertEqual(listener.stream_changes(before, after), [
+            "opened #3 steno: ignored",
+            "now #2 firefox: counts",
+            "closed #1 zoom: counts",
+        ])
+
+    def test_a_stream_that_counts_while_paused_says_so(self):
+        stream = RecordingStream(7, APP, "zoom", 42, corked=False)
+        self.assertEqual(
+            listener.describe_stream(stream, counts=True, paused=True),
+            "ZOOM VoiceEngine (binary=zoom, pid=42): counts as a meeting, "
+            "but detection is paused",
+        )
+
+    def test_minutes_since(self):
+        self.assertEqual(listener.minutes_since(100.0, 825.4), "12m 05s")
+
+
+FAKE_PACTL = """#!/bin/sh
+case "$1" in
+  subscribe)
+    while :; do echo "Event 'change' on source-output #7"; sleep 0.3; done ;;
+  list)
+    cat "$FAKE_PACTL_STREAMS" 2>/dev/null ;;
+esac
+"""
+
+ZOOM_STREAM = """Source Output #7
+\tCorked: no
+\tProperties:
+\t\tapplication.name = "ZOOM VoiceEngine"
+\t\tapplication.process.binary = "zoom"
+\t\tapplication.process.id = "4242"
+"""
+
+
+class TestShadowCommand(unittest.TestCase):
+    """`steno listen --shadow` through one call, with a fake `pactl`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        pactl = bin_dir / "pactl"
+        pactl.write_text(FAKE_PACTL)
+        pactl.chmod(0o755)
+        self.streams = self.tmp / "streams"
+        runtime = self.tmp / "run"
+        (runtime / "steno").mkdir(parents=True)
+        # The window's listener, as the bar reads it: this test's pid is
+        # alive, so the state counts.
+        self.state = runtime / "steno" / "state.json"
+        self.state.write_text(json.dumps({
+            "status": "recording", "detail": APP, "since": time.time(),
+            "pid": os.getpid(),
+        }))
+        self.env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_PACTL_STREAMS": str(self.streams),
+            "HOME": str(self.tmp),
+            "XDG_CONFIG_HOME": str(self.tmp / "config"),
+            "XDG_DATA_HOME": str(self.tmp / "data"),
+            "XDG_STATE_HOME": str(self.tmp / "state"),
+            "XDG_RUNTIME_DIR": str(runtime),
+            "STENO_CONSENT": "ask",
+            "STENO_NO_ASST": "1",
+        }
+        self.log = self.tmp / "listen.log"
+
+    def wait_for(self, text: str, timeout: float = 20.0) -> str:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            said = self.log.read_text()
+            if text in said:
+                return said
+            time.sleep(0.1)
+        msg = f"never logged {text!r}:\n{self.log.read_text()}"
+        raise AssertionError(msg)
+
+    def test_one_call_in_ask_mode(self):
+        with self.log.open("w") as out:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "from steno.cli import main; main()",
+                 "listen", "--shadow", "--start-hold", "0",
+                 "--end-grace", "0"],
+                cwd=ROOT, env=self.env, stdout=out, stderr=out,
+            )
+        try:
+            self.wait_for("would publish idle")
+            self.wait_for("window: recording ZOOM VoiceEngine")
+            self.streams.write_text(ZOOM_STREAM)
+            self.wait_for(
+                "mic: opened #7 ZOOM VoiceEngine (binary=zoom, pid=4242): "
+                "counts as a meeting"
+            )
+            self.wait_for("would start recording ZOOM VoiceEngine")
+            said = self.wait_for('would notify recording: "Recording: keep it?"')
+            self.assertIn("[Keep -> keep-record]", said)
+            self.assertIn("[Don't record -> discard-record]", said)
+            self.streams.write_text("")
+            self.wait_for("would delete")
+            self.wait_for("would withdraw the recording notice")
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=10)
+        self.assertEqual(proc.returncode, 0, self.log.read_text())
+        self.assertFalse((self.tmp / "data").exists())
+        self.assertEqual(
+            json.loads(self.state.read_text())["pid"], os.getpid()
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

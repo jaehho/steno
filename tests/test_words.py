@@ -8,7 +8,7 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
-from steno import citations, projectnotes
+from steno import citations, notices, projectnotes
 from steno.gui import words
 from steno.gui.sidebar import Session
 from steno.notesjob import NotesPhase, NotesState
@@ -957,7 +957,7 @@ class TestProjectNotesProblem(unittest.TestCase):
         return projectnotes.Change(action, Path("/p/notes/meetings/a.md"), note)
 
     def problem(self, **given) -> str:
-        return words.project_notes_problem(projectnotes.Result("demo", **given))
+        return notices.project_notes_problem(projectnotes.Result("demo", **given))
 
     def test_a_page_that_is_not_steno_s_is_named(self):
         said = self.problem(changes=[self.change("skip", "not written by steno")])
@@ -969,7 +969,7 @@ class TestProjectNotesProblem(unittest.TestCase):
 
     def test_many_pages_are_not_all_listed(self):
         said = self.problem(changes=[self.change("skip", "x")] * 5)
-        self.assertEqual(said.count("a.md"), words.NAMED_AT_MOST)
+        self.assertEqual(said.count("a.md"), notices.NAMED_AT_MOST)
         self.assertIn("…", said)
 
     def test_a_write_that_went_well_or_nowhere_says_nothing(self):

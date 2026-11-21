@@ -180,6 +180,30 @@ def cmd_gui(args: argparse.Namespace) -> None:
     ))
 
 
+def cmd_listen(args: argparse.Namespace) -> None:
+    """Listen for meetings with no window. `--shadow` records nothing
+    and logs what it would do, to run beside the window's listener."""
+    load_dotenv(config_dir() / ".env")
+    if not args.shadow:
+        log.configure()
+    log.to_stderr()
+    if not args.shadow:
+        _preflight()
+    from . import listener  # noqa: PLC0415  # only listen needs the engine
+
+    allow = None if args.any_app else (_split_csv(args.allow) or DEFAULT_ALLOW)
+    sys.exit(listener.run(
+        shadow=args.shadow,
+        root=args.dir,
+        allow=allow,
+        deny=_split_csv(args.deny),
+        brief_path=args.brief,
+        summarize=not args.no_summary,
+        start_hold_s=args.start_hold,
+        end_grace_s=args.end_grace,
+    ))
+
+
 def cmd_bar(args: argparse.Namespace) -> None:
     """Feed a waybar custom module: one JSON object per line, on change.
 
@@ -1688,6 +1712,20 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
     p_gui.add_argument("--brief", type=Path, default=argparse.SUPPRESS,
                        help="Path to brief.md (default: the one in your config dir)")
     p_gui.set_defaults(func=cmd_gui)
+
+    p_listen = sub.add_parser(
+        "listen", help="Listen for meetings with no window"
+    )
+    p_listen.add_argument(
+        "--shadow", action="store_true",
+        help="Record nothing: log what it would do, beside the window's "
+             "listener",
+    )
+    _add_detection_flags(p_listen)
+    p_listen.add_argument("--brief", type=Path, default=argparse.SUPPRESS,
+                          help="Path to brief.md (default: the one in your "
+                               "config dir)")
+    p_listen.set_defaults(func=cmd_listen)
 
     p_bar = sub.add_parser("bar", help="Status line for waybar (JSON per change)")
     p_bar.add_argument("--interval", type=float, default=1.0,

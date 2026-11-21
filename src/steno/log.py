@@ -55,3 +55,23 @@ def configure(level: int = logging.INFO) -> Path:
     root.addHandler(handler)
     root.setLevel(level)
     return path
+
+
+def to_stderr(level: int = logging.INFO) -> None:
+    """Also send `steno.*` loggers to stderr, as `steno listen` does.
+
+    Idempotent, like `configure`. The shadow listener logs here and
+    nowhere else: the file is the window's listener's, and two
+    processes rotating one file lose lines.
+    """
+    root = logging.getLogger("steno")
+    for existing in root.handlers:
+        if getattr(existing, "steno_stderr", False):
+            return
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    handler.steno_stderr = True  # type: ignore[attr-defined]
+    root.addHandler(handler)
+    root.setLevel(level)

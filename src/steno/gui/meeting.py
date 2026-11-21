@@ -53,6 +53,7 @@ from ..notes import (
     settle_owner,
 )
 from ..notesjob import NotesState
+from ..notices import project_notes_problem
 from ..playback import (
     audio_duration,
     display_offset,
@@ -1976,7 +1977,7 @@ class MeetingPage(Gtk.Box):
                 self._rewriter.changed(s.dir)  # the copy stays current
             self._copy_stays(s, gone)
             return None
-        if problem := words.project_notes_problem(gone):
+        if problem := project_notes_problem(gone):
             self._toast(problem)
         return gone
 

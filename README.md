@@ -81,6 +81,7 @@ Day to day there is nothing to run. Open the window from rofi, or click the bar.
 ```
 steno                      the window (same as `steno gui`)
 steno gui --background     listen with no window (what autostart runs)
+steno listen --shadow      listen with no GTK at all; log what it would record, record nothing (#46)
 steno autostart [on|off]   start listening at login, for this user
 steno show [NAME]          raise the window or open a meeting, starting it if needed
 steno toggle               start or stop recording (starts the listener if it is down)

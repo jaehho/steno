@@ -26,7 +26,7 @@ from typing import Any
 from gi.repository import GLib
 
 from .. import projectnotes
-from . import words
+from ..notices import project_notes_problem
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ class Rewriter:
     ) -> bool:
         if then is not None:
             then(result)
-        text = words.project_notes_problem(result)
+        text = project_notes_problem(result)
         if text and self._on_problem is not None:
             self._on_problem(text)
         return GLib.SOURCE_REMOVE
