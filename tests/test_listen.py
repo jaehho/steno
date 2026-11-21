@@ -253,6 +253,23 @@ class TestListener(unittest.TestCase):
         self.assertEqual(notice.title, "Standup")
 
 
+class TestBesideAnotherListener(unittest.TestCase):
+    def test_recording_refuses_to_start_beside_a_live_listener(self):
+        """Two recording listeners would record every call twice."""
+        with tempfile.TemporaryDirectory() as runtime, \
+             mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}), \
+             mock.patch.object(listener, "prepare_sessions") as prepared:
+            Path(runtime, "steno").mkdir()
+            Path(runtime, "steno", "state.json").write_text(json.dumps({
+                "status": "idle", "detail": "", "since": 0.0,
+                "pid": os.getpid(),
+            }))
+            with self.assertLogs("steno.listen", "ERROR") as said:
+                self.assertEqual(listener.run(shadow=False), 1)
+        self.assertIn("already listening (idle)", said.output[0])
+        prepared.assert_not_called()
+
+
 class TestTraces(unittest.TestCase):
     def test_stream_changes(self):
         before = {1: "zoom: counts", 2: "firefox: ignored"}
