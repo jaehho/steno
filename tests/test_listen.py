@@ -496,6 +496,40 @@ class TestShadowCommand(unittest.TestCase):
         self.assertIn("shadow listener: not running", compared.stdout)
         self.assertFalse((self.tmp / "data").exists())
 
+    def test_stopped_during_a_call_it_ends_nothing(self):
+        """A SIGTERM mid-call (a logout, a `kill`) is the shadow
+        stopping, not the meeting ending: no "would keep" for it."""
+        self.env["STENO_CONSENT"] = "auto"
+        self.publish_window("idle")
+        proc = self.start_shadow()
+        self.wait_for("window: idle")
+        self.streams.write_text(ZOOM_STREAM)
+        self.wait_for("would start recording ZOOM VoiceEngine")
+        self.publish_window("recording", APP)
+        self.wait_for("window: recording ZOOM VoiceEngine")
+        self.stop(proc)
+        self.assertEqual(proc.returncode, 0, self.log.read_text())
+
+        logs = self.tmp / "state" / "steno"
+        said = (logs / "shadow.log").read_text()
+        self.assertIn("stopped while it would be recording", said)
+        self.assertNotIn("would stop recording", said)
+        traced = [
+            r["status"] for r in map(json.loads, (
+                logs / "shadow.jsonl"
+            ).read_text().splitlines())
+            if r["side"] == "shadow" and "status" in r
+        ]
+        self.assertEqual(traced, ["idle", "recording", "off"])
+        compared = subprocess.run(
+            self.steno("listen", "--compare"), cwd=ROOT, env=self.env,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertIn("the shadow stopped\n", compared.stdout)
+        self.assertNotIn("would keep", compared.stdout)
+        self.assertIn("1 meeting: 0 agree, 1 partial, 0 differ",
+                      compared.stdout)
+
     def test_a_second_shadow_refuses_to_start(self):
         """Two would write every record twice into one trace."""
         proc = self.start_shadow()

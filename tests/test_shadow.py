@@ -270,6 +270,8 @@ class TestCompare(unittest.TestCase):
         )
 
     def test_a_shadow_stopped_mid_meeting_leaves_no_end(self):
+        """"recording", then "off": what a shadow stopped mid-call
+        writes (test_listen, TestShadowCommand)."""
         trail = Trail()
         trail.shadow("recording", APP, at=100)
         trail.window("recording", APP, at=100)

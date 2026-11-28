@@ -11,9 +11,10 @@ engine's detection and decisions (`_watch`, `_on_detect`, `_end`) and
 swaps each step that would capture, write or delete for a log line;
 the sinks log what would reach the bar and the desktop. Meant to run
 beside the window's listener, it publishes no state, takes no lease
-and leaves every meeting alone. Two more traces sit beside it in the
-log: each microphone stream as it opens and closes, and each change in
-what the window's listener publishes, for comparing the two. Its own
+and leaves every meeting alone; stopped mid-call, it ends nothing.
+Two more traces sit beside it in the log: each microphone stream as
+it opens and closes, and each change in what the window's listener
+publishes, for comparing the two. Its own
 status, its notices and the window's status also go to the trace
 `steno listen --compare` reads (`steno.shadow`), and one shadow runs
 at a time.
@@ -297,6 +298,27 @@ class ShadowEngine(Engine):
         self.emit(MeetingDiscarded(rec.session_dir, rec.app))
         self._settle()
 
+    def abandon(self) -> None:
+        """Forget the recording it pretends to make, without ending it.
+
+        For a shadow that is stopping (a logout, a `kill`): the meeting
+        goes on, so the trace says the shadow stopped ("off"), not what
+        the end of the meeting would have done. Ending it, as a quit of
+        a listener that records does, would trace a meeting kept at the
+        moment the shadow stopped.
+        """
+        rec = self.current
+        if rec is None:
+            return
+        self.current = None
+        self.transcript = []
+        log.info(
+            "stopped while it would be recording %s (%s), %s in: the "
+            "meeting is not over, so it says nothing of how it ends",
+            rec.session_dir.name, rec.app,
+            minutes_since(rec.started_at, time.time()),
+        )
+
     async def _run_notes_job(
         self,
         session_dir: Path,
@@ -573,9 +595,11 @@ async def serve(
     beside: list[Coroutine],
     *,
     stop: asyncio.Event | None = None,
+    before_stop: Callable[[], None] | None = None,
 ) -> None:
     """Run the engine and the tasks `beside` it until SIGINT, SIGTERM
-    or `stop`, then end what records and wait for what finishes."""
+    or `stop`, then end what records and wait for what finishes.
+    `before_stop` runs first, once stopping begins."""
     loop = asyncio.get_running_loop()
     stop = stop or asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -588,6 +612,8 @@ async def serve(
             {engine_task, stopping}, return_when=asyncio.FIRST_COMPLETED
         )
         log.info("stopping")
+        if before_stop is not None:
+            before_stop()
         await stop_engine(engine, engine_task)
         await listener.drain()
     finally:
@@ -657,7 +683,7 @@ def _run_shadow(
         return refuse_second_shadow(running.pid)
     with lock:
         trace = shadow.Trace(shadow.trace_path(), pid=os.getpid())
-        engine: Engine
+        engine: ShadowEngine
         listener = Listener(
             shadow_sinks(trace),
             is_recording=lambda: engine.current is not None,
@@ -676,7 +702,7 @@ def _run_shadow(
             asyncio.run(serve(engine, listener, [
                 trace_mic(allow=allow, deny=deny),
                 trace_window(trace, engine.root),
-            ]))
+            ], before_stop=engine.abandon))
         finally:
             trace.status(shadow.SHADOW, "off")
     return 0
