@@ -429,6 +429,22 @@ class TestCli(unittest.TestCase):
         self.assertIn("asst list new Waiting", err.getvalue())
         self.assertEqual(asst.calls("add"), [])
 
+    def test_file_with_asst_down_says_it_did_not_answer(self):
+        """Not that asst has no Waiting list: it may well have one."""
+        asst = self._fake("lab", "Waiting")
+        asst.down = True
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            self._run(date(2026, 10, 14), file=True)
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("asst did not answer", err.getvalue())
+        self.assertNotIn("asst list new", err.getvalue())
+        self.assertEqual(asst.calls("add"), [])
+        self.assertTrue(all(not t.uid for t in load_todos(self.dir)))
+
     def test_listing_says_how_late_each_is(self):
         out = self._run(date(2026, 10, 20))
         self.assertIn("ask 2026-10-15, 5 days ago; not in asst", out)
