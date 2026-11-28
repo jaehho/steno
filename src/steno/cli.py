@@ -283,20 +283,41 @@ def cmd_quit(_args: argparse.Namespace) -> None:
 
 
 def cmd_autostart(args: argparse.Namespace) -> None:
+    """Start at login, on or off or shown; `--shadow` adds or removes
+    the shadow listener beside it (#46, step 1)."""
     from . import autostart  # noqa: PLC0415  # only the autostart subcommand needs it
 
     compositor = autostart.started_by_compositor()
+    shadow_line = autostart.started_by_compositor(autostart.SHADOW_MARK)
     if args.state == "on":
         autostart.enable()
+        if args.shadow:
+            autostart.enable_shadow()
     elif args.state == "off":
-        autostart.disable()
-        if compositor is not None:
-            print(f"still started by {compositor}; remove that line to stop it")
+        if args.shadow:
+            autostart.disable_shadow()
+        else:
+            autostart.disable()
+            if compositor is not None:
+                print(f"still started by {compositor}; remove that line to stop it")
+        if shadow_line is not None:
+            print(f"the shadow listener is still started by {shadow_line}; "
+                  "remove that line to stop it")
     enabled = autostart.is_enabled()
+    shadow_on = autostart.is_shadow_enabled()
     print(f"start at login: {'on' if enabled else 'off'}")
-    if enabled and compositor is None and not autostart.session_reads_autostart():
-        print("this session may not run autostart entries; start "
-              f"`{autostart.listener_command()}` from its config")
+    if shadow_on or args.shadow:
+        print(f"shadow listener at login: {'on' if shadow_on else 'off'}")
+    unstarted = [
+        command for command, wanted in (
+            (autostart.listener_command(), enabled and compositor is None),
+            (autostart.shadow_command(), shadow_on and shadow_line is None),
+        ) if wanted
+    ]
+    if unstarted and not autostart.session_reads_autostart():
+        commands = " and ".join(f"`{c}`" for c in unstarted)
+        print(f"this session may not run autostart entries; start {commands} "
+              "from its config")
 
 
 def cmd_watch(args: argparse.Namespace) -> None:
@@ -1774,6 +1795,11 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
     p_auto = sub.add_parser("autostart", help="Start listening at login (per user)")
     p_auto.add_argument("state", nargs="?", choices=("on", "off"),
                         help="Turn it on or off; no argument shows the setting")
+    p_auto.add_argument(
+        "--shadow", action="store_true",
+        help="Also start, or with off only stop, the shadow listener beside "
+             "the window's (#46)",
+    )
     p_auto.set_defaults(func=cmd_autostart)
 
     p_init = sub.add_parser("init", help="Create config dir and .env template")
