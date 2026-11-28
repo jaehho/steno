@@ -289,10 +289,17 @@ def cmd_autostart(args: argparse.Namespace) -> None:
 
     compositor = autostart.started_by_compositor()
     shadow_line = autostart.started_by_compositor(autostart.SHADOW_MARK)
+    # Asked only when a shadow is involved: it runs git.
+    wants_tree = args.shadow or autostart.is_shadow_enabled()
+    tree = _test_build_tree() if wants_tree else ""
     if args.state == "on":
         autostart.enable()
         if args.shadow:
-            autostart.enable_shadow()
+            autostart.enable_shadow(tree)
+            if tree:
+                print(f"the shadow runs this test build, {tree}, through "
+                      "STENO_SRC; once #46 step 1 is merged, turn it on "
+                      "again from the installed steno")
     elif args.state == "off":
         if args.shadow:
             autostart.disable_shadow()
@@ -312,13 +319,28 @@ def cmd_autostart(args: argparse.Namespace) -> None:
     unstarted = [
         command for command, wanted in (
             (autostart.listener_command(), enabled and compositor is None),
-            (autostart.shadow_command(), shadow_on and shadow_line is None),
+            (autostart.shadow_command(tree),
+             shadow_on and shadow_line is None),
         ) if wanted
     ]
     if unstarted and not autostart.session_reads_autostart():
         commands = " and ".join(f"`{c}`" for c in unstarted)
         print(f"this session may not run autostart entries; start {commands} "
               "from its config")
+
+
+def _test_build_tree() -> str:
+    """The tree this steno runs from when it is a test build, "" for
+    the installed checkout on main. The launcher alone runs the
+    installed one, which has no `steno listen` before #46 step 1 is
+    merged, so a shadow started at login from a test build has to name
+    its tree."""
+    from . import livesrc  # noqa: PLC0415  # only autostart --shadow asks
+
+    source = livesrc.describe_running(
+        os.environ.get(livesrc.DEFAULT_ROOT_ENV, "")
+    )
+    return source.tree if source.is_test_build else ""
 
 
 def cmd_watch(args: argparse.Namespace) -> None:

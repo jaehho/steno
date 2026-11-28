@@ -10,8 +10,15 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from steno import autostart
+from steno import autostart, livesrc
 from steno.cli import main
+
+# Where `steno autostart` says it runs from: the installed checkout on
+# main, or a worktree handed over for a try.
+INSTALLED = livesrc.Source("/src/steno", "main", "abc1234", "/src/steno")
+TEST_BUILD = livesrc.Source(
+    "/src/steno.wt/46-listener", "46-listener", "def5678", "/src/steno"
+)
 
 
 class AutostartCase(unittest.TestCase):
@@ -79,16 +86,33 @@ class TestShadowAtLogin(AutostartCase):
         conf.write_text(line + "\n")
         return conf
 
-    def steno(self, *args: str, reads_autostart: bool = True) -> str:
+    def steno(
+        self, *args: str, reads_autostart: bool = True,
+        source: livesrc.Source | None = INSTALLED,
+    ) -> str:
+        """`steno ARGS` run from `source` (None: from this checkout, as
+        it really is)."""
         out = io.StringIO()
         with mock.patch.object(sys, "argv", ["steno", *args]), \
              mock.patch.object(
                  autostart, "session_reads_autostart",
                  lambda: reads_autostart,
              ), \
+             mock.patch.object(
+                 livesrc, "describe_running",
+                 (lambda _root: source) if source is not None
+                 else livesrc.describe_running,
+             ), \
              redirect_stdout(out):
             main()
         return out.getvalue()
+
+    def shadow_exec(self) -> str:
+        [line] = [
+            line for line in autostart.shadow_entry().read_text().splitlines()
+            if line.startswith("Exec=")
+        ]
+        return line.removeprefix("Exec=")
 
     def test_off_unless_asked_for(self):
         autostart.enable()
@@ -154,6 +178,44 @@ class TestShadowAtLogin(AutostartCase):
         self.assertIn(
             f"start `{autostart.listener_command()}` and "
             f"`{autostart.shadow_command()}` from its config", said,
+        )
+
+    def test_the_installed_steno_starts_itself(self):
+        self.steno("autostart", "on", "--shadow")
+        self.assertEqual(self.shadow_exec(), autostart.shadow_command())
+        self.assertNotIn("STENO_SRC", self.shadow_exec())
+
+    def test_a_test_build_starts_its_own_tree(self):
+        """The launcher alone runs the installed checkout, which has no
+        `steno listen` until #46 step 1 is merged."""
+        said = self.steno(
+            "autostart", "on", "--shadow", source=TEST_BUILD,
+            reads_autostart=False,
+        )
+        command = (
+            "env STENO_SRC=/src/steno.wt/46-listener "
+            f"{autostart._executable()} listen --shadow"
+        )
+        self.assertEqual(self.shadow_exec(), command)
+        self.assertIn(
+            "the shadow runs this test build, /src/steno.wt/46-listener,",
+            said,
+        )
+        self.assertIn(f"`{command}` from its config", said)
+        # The window's listener stays the installed one.
+        self.assertNotIn("STENO_SRC", autostart.user_entry().read_text())
+
+    def test_a_tree_the_launcher_was_pointed_at_is_named(self):
+        """As the launcher runs it with STENO_SRC: the tree it runs is
+        not the installed one it exports."""
+        installed = self.config / "installed-steno"
+        with mock.patch.dict(
+            os.environ, {livesrc.DEFAULT_ROOT_ENV: str(installed)}
+        ):
+            self.steno("autostart", "on", "--shadow", source=None)
+        tree = livesrc.package_tree(livesrc.__file__)
+        self.assertTrue(
+            self.shadow_exec().startswith(f"env STENO_SRC={tree} ")
         )
 
     def test_off_names_the_line_that_still_starts_the_shadow(self):

@@ -9,7 +9,9 @@ While #46 step 1 lasts, a second entry can start the shadow listener
 (`steno listen --shadow`) beside the window's, to compare the two on real
 meetings. It is opt-in (`steno autostart on --shadow`), and turning start at
 login off removes it with the other: a shadow beside no window has nothing to
-compare.
+compare. Turned on from a test build, the entry runs that build's tree
+through the launcher's `STENO_SRC`: the installed checkout has no
+`steno listen` until #46 step 1 is merged.
 
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
@@ -86,8 +88,10 @@ def listener_command() -> str:
     return f"{_executable()} gui --background"
 
 
-def shadow_command() -> str:
-    return f"{_executable()} listen --shadow"
+def shadow_command(tree: str = "") -> str:
+    """The shadow's start line; with `tree`, that test build's."""
+    command = f"{_executable()} listen --shadow"
+    return f"env STENO_SRC={tree} {command}" if tree else command
 
 
 def entry_text(hidden: bool = False) -> str:
@@ -108,14 +112,14 @@ def entry_text(hidden: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
-def shadow_entry_text() -> str:
+def shadow_entry_text(tree: str = "") -> str:
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
         "Name=Steno (shadow listener)",
         "Comment=Logs what a listener without the window would record, "
         "beside the window's; records nothing",
-        f"Exec={shadow_command()}",
+        f"Exec={shadow_command(tree)}",
         "Icon=dev.jaeho.Steno",
         "Terminal=false",
         "NoDisplay=true",
@@ -155,10 +159,11 @@ def enable() -> None:
     path.write_text(entry_text())
 
 
-def enable_shadow() -> None:
+def enable_shadow(tree: str = "") -> None:
+    """Start the shadow at login; with `tree`, that test build."""
     path = shadow_entry()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(shadow_entry_text())
+    path.write_text(shadow_entry_text(tree))
 
 
 def disable() -> None:

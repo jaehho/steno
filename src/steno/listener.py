@@ -694,8 +694,6 @@ def refuse_second_shadow(pid: int) -> int:
 def source_line() -> str:
     """Which tree this listener runs from, as the window's listener
     logs it (`livesrc`), without taking the window's lease."""
-    tree = livesrc.package_tree(livesrc.__file__)
-    return livesrc.log_line(livesrc.describe(
-        tree, livesrc.git_head(tree),
-        os.environ.get(livesrc.DEFAULT_ROOT_ENV, ""),
+    return livesrc.log_line(livesrc.describe_running(
+        os.environ.get(livesrc.DEFAULT_ROOT_ENV, "")
     ))
