@@ -36,16 +36,20 @@ class Trail:
         })
         return self
 
-    def window(
+    def window(  # noqa: PLR0913 - each field a window record can have
         self, status: str, detail: str = "", *, at: float,
         read_after: float = 0.7, since: float | None = None,
+        session: str | None = None,
     ):
         """`since` defaults to `at`: when the window wrote it."""
-        self.records.append({
+        record = {
             "t": T0 + at + read_after, "pid": self.pid, "side": "window",
             "status": status, "detail": detail,
             "since": T0 + (at if since is None else since),
-        })
+        }
+        if session is not None:
+            record["session"] = session
+        self.records.append(record)
         return self
 
     def notice(self, notice, *, at: float):
@@ -122,6 +126,25 @@ class TestCompare(unittest.TestCase):
         [span] = shadow.meeting_spans(trail.records)
         self.assertEqual(span.end, T0 + 200 + 0.7)
         self.assertEqual(span.outcome, shadow.DELETED)
+
+    def test_a_kept_meeting_whose_finishing_went_unseen_agrees(self):
+        """Notes that fail at once leave "finalizing" up for a tenth of
+        a second (seen on Broadway, 2026-11-28: 113 ms), between two
+        looks; the folder still there says it was kept."""
+        trail = Trail().shadow_meeting(100, 900)
+        trail.window("recording", APP, at=100)
+        trail.window("idle", at=900, session="20270115-080000")
+        meeting = self.only(trail)
+        self.assertEqual(meeting.verdict, "agree")
+        window, _ = sides(meeting)
+        self.assertEqual(window.outcome, shadow.KEPT)
+
+    def test_a_meeting_whose_folder_is_gone_was_deleted(self):
+        trail = Trail().shadow_meeting(100, 900)
+        trail.window("recording", APP, at=100)
+        trail.window("idle", at=300, session="")
+        window, _ = sides(self.only(trail))
+        self.assertEqual(window.outcome, shadow.DELETED)
 
     def test_ask_and_nobody_kept_it_agrees(self):
         meeting = self.only(

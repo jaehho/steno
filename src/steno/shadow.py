@@ -196,12 +196,16 @@ class Trace:
         detail: str = "",
         *,
         since: float | None = None,
+        session: str | None = None,
     ) -> None:
         """What one listener says it is doing now; `since` is when the
-        window published it, as its state file says."""
+        window published it, as its state file says. `session` is the
+        folder a recording that just ended left behind, "" for none."""
         record: dict = {"side": side, "status": status, "detail": detail}
         if since is not None:
             record["since"] = since
+        if session is not None:
+            record["session"] = session
         self._write(record)
 
     def notice(self, notice: Notice) -> None:
@@ -314,7 +318,7 @@ class _Writer:
             return
         side, t = record["side"], published_at(record)
         if side in self.open:
-            self._close(side, t, OUTCOMES.get(status, UNKNOWN))
+            self._close(side, t, ended_as(record))
         if side == SHADOW and status == "off":
             # The shadow stopped, and with it the trace of the window.
             for other in list(self.open):
@@ -353,6 +357,19 @@ class _Writer:
             outcome=outcome, pid=self.pid, watched_from=self.watched_from,
             beside=begun.beside, notices=tuple(begun.notices),
         ))
+
+
+def ended_as(record: dict) -> str:
+    """What became of a recording, by the status that followed it.
+
+    "idle" straight after "recording" is a deletion, unless the record
+    says the meeting's folder is still there: then it was kept and its
+    notes finished, or failed, before the shadow looked again.
+    """
+    outcome = OUTCOMES.get(record["status"], UNKNOWN)
+    if outcome == DELETED and record.get("session"):
+        return KEPT
+    return outcome
 
 
 def published_at(record: dict) -> float:

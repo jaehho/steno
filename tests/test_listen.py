@@ -270,6 +270,29 @@ class TestBesideAnotherListener(unittest.TestCase):
         prepared.assert_not_called()
 
 
+class TestWindowSession(unittest.TestCase):
+    """Whether the window's listener kept the meeting it just ended."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.since = 1_800_000_000.4
+
+    def test_the_folder_named_for_just_before_it_said_so(self):
+        name = session.session_name(self.since - 1)
+        (self.root / name).mkdir()
+        self.assertEqual(listener.window_session(self.root, self.since), name)
+
+    def test_none_after_a_deletion(self):
+        (self.root / session.session_name(self.since - 60)).mkdir()
+        self.assertEqual(listener.window_session(self.root, self.since), "")
+
+    def test_no_sessions_folder_yet(self):
+        missing = self.root / "sessions"
+        self.assertEqual(listener.window_session(missing, self.since), "")
+
+
 class TestTraces(unittest.TestCase):
     def test_stream_changes(self):
         before = {1: "zoom: counts", 2: "firefox: ignored"}

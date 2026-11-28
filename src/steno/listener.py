@@ -409,22 +409,54 @@ async def trace_mic(
 
 
 async def trace_window(
-    trace: shadow.Trace, every_s: float = TRACE_EVERY_S
+    trace: shadow.Trace, root: Path, every_s: float = TRACE_EVERY_S
 ) -> None:
     """Log and trace each change in what the window's listener
-    publishes."""
+    publishes.
+
+    When its recording ends in "idle" or "paused", the trace also
+    says whether the meeting's folder under `root` is still there: a
+    kept meeting whose notes failed fast is "finalizing" for a tenth
+    of a second, between two looks, and only the folder tells it from
+    one deleted.
+    """
     said = None
+    recording_since = None
     while True:
         state = read_state()
         now = describe_window(state)
         if now != said:
-            log.info("window: %s", now)
+            status = state["status"]
+            session = None
+            if recording_since is not None and status in ("idle", "paused"):
+                session = window_session(root, recording_since)
+            log.info(
+                "window: %s%s", now,
+                "" if session is None
+                else f" (its meeting {session or 'is gone'})",
+            )
             trace.status(
-                shadow.WINDOW, state["status"], state.get("detail", ""),
-                since=state.get("since"),
+                shadow.WINDOW, status, state.get("detail", ""),
+                since=state.get("since"), session=session,
+            )
+            recording_since = (
+                state.get("since") if status == "recording" else None
             )
             said = now
         await asyncio.sleep(every_s)
+
+
+def window_session(root: Path, since: float, *, before_s: int = 3) -> str:
+    """The folder of the meeting the window's listener began recording
+    at `since`, as it published it: named for the moment it decided to
+    record, up to `before_s` seconds before (or one after, where that
+    name was taken). "" when there is none, as after Don't record: the
+    folder goes before the window says "idle". Looks at names only."""
+    for back in range(-1, before_s + 1):
+        name = session_name(since - back)
+        if (root / name).is_dir():
+            return name
+    return ""
 
 
 def shadow_sinks(trace: shadow.Trace) -> Sinks:
@@ -642,7 +674,8 @@ def _run_shadow(
         )
         try:
             asyncio.run(serve(engine, listener, [
-                trace_mic(allow=allow, deny=deny), trace_window(trace),
+                trace_mic(allow=allow, deny=deny),
+                trace_window(trace, engine.root),
             ]))
         finally:
             trace.status(shadow.SHADOW, "off")
