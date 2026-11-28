@@ -172,3 +172,15 @@ def project_notes_problem(result: Result) -> str:
     if len(left) > len(shown):
         names += ", …"
     return f"Project notes: left {names} as it is ({left[0].note})"
+
+
+def describe_notice(notice: Notice) -> str:
+    """One line for a notice: its title, body, buttons and click."""
+    buttons = "".join(
+        f" [{label} -> {action}]" for label, action in notice.buttons
+    )
+    click = notice.action + (f" {notice.target}" if notice.target else "")
+    return (
+        f"{notice.id}: \"{notice.title}\" - {notice.body}{buttons}"
+        f" (click: {click})"
+    )

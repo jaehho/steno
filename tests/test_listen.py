@@ -346,24 +346,48 @@ class TestShadowCommand(unittest.TestCase):
         }
         self.log = self.tmp / "listen.log"
 
-    def wait_for(self, text: str, timeout: float = 20.0) -> str:
+    def wait_for(
+        self, text: str, timeout: float = 20.0, after: str = ""
+    ) -> str:
+        """The log once `text` is in it (after the first `after`)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             said = self.log.read_text()
-            if text in said:
+            start = said.find(after) if after else 0
+            if start >= 0 and text in said[start:]:
                 return said
             time.sleep(0.1)
         msg = f"never logged {text!r}:\n{self.log.read_text()}"
         raise AssertionError(msg)
 
-    def test_one_call_in_ask_mode(self):
+    def steno(self, *args: str) -> list[str]:
+        return [sys.executable, "-c", "from steno.cli import main; main()",
+                *args]
+
+    def start_shadow(self) -> subprocess.Popen:
         with self.log.open("w") as out:
             proc = subprocess.Popen(
-                [sys.executable, "-c", "from steno.cli import main; main()",
-                 "listen", "--shadow", "--start-hold", "0",
-                 "--end-grace", "0"],
+                self.steno("listen", "--shadow", "--start-hold", "0",
+                           "--end-grace", "0"),
                 cwd=ROOT, env=self.env, stdout=out, stderr=out,
             )
+        self.addCleanup(self.stop, proc)
+        return proc
+
+    def stop(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=10)
+
+    def publish_window(self, status: str, detail: str = "") -> None:
+        """What the window's listener would write, as this live pid."""
+        self.state.write_text(json.dumps({
+            "status": status, "detail": detail, "since": time.time(),
+            "pid": os.getpid(),
+        }))
+
+    def test_one_call_in_ask_mode(self):
+        proc = self.start_shadow()
         try:
             self.wait_for("would publish idle")
             self.wait_for("window: recording ZOOM VoiceEngine")
@@ -392,6 +416,58 @@ class TestShadowCommand(unittest.TestCase):
         logs = self.tmp / "state" / "steno"
         self.assertIn("would delete", (logs / "shadow.log").read_text())
         self.assertFalse((logs / "steno.log").exists())
+
+    def test_a_call_both_record_agrees_in_the_comparison(self):
+        """The owner's check after a real meeting, end to end: the
+        shadow traces the window's state beside its own decisions, and
+        `--compare` finds they agree."""
+        self.env["STENO_CONSENT"] = "auto"
+        self.publish_window("idle")
+        proc = self.start_shadow()
+        self.wait_for("window: idle")
+        self.streams.write_text(ZOOM_STREAM)
+        self.wait_for("would start recording ZOOM VoiceEngine")
+        self.publish_window("recording", APP)
+        self.wait_for("window: recording ZOOM VoiceEngine")
+        self.streams.write_text("")
+        self.wait_for("would stop recording")
+        self.publish_window("finalizing", "20270115-080000")
+        self.wait_for("window: finalizing")
+        self.publish_window("idle")
+        said = self.wait_for("window: idle", after="window: finalizing")
+        self.stop(proc)
+        self.assertEqual(proc.returncode, 0, said)
+
+        compared = subprocess.run(
+            self.steno("listen", "--compare"), cwd=ROOT, env=self.env,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertEqual(compared.returncode, 0, compared.stdout)
+        self.assertIn(f"  {APP}  agree\n", compared.stdout)
+        self.assertIn("1 meeting: 1 agree, 0 partial, 0 differ",
+                      compared.stdout)
+        self.assertIn("shadow listener: not running", compared.stdout)
+        self.assertFalse((self.tmp / "data").exists())
+
+    def test_a_second_shadow_refuses_to_start(self):
+        """Two would write every record twice into one trace."""
+        proc = self.start_shadow()
+        self.wait_for("shadow: listening")
+        second = subprocess.run(
+            self.steno("listen", "--shadow"), cwd=ROOT, env=self.env,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertIn(
+            f"a shadow listener is already running (pid {proc.pid})",
+            second.stderr,
+        )
+        compared = subprocess.run(
+            self.steno("listen", "--compare"), cwd=ROOT, env=self.env,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertIn(f"shadow listener: running (pid {proc.pid})",
+                      compared.stdout)
 
 
 if __name__ == "__main__":

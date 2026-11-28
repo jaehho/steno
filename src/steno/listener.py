@@ -13,9 +13,14 @@ the sinks log what would reach the bar and the desktop. Meant to run
 beside the window's listener, it publishes no state, takes no lease
 and leaves every meeting alone. Two more traces sit beside it in the
 log: each microphone stream as it opens and closes, and each change in
-what the window's listener publishes, for comparing the two.
+what the window's listener publishes, for comparing the two. Its own
+status, its notices and the window's status also go to the trace
+`steno listen --compare` reads (`steno.shadow`), and one shadow runs
+at a time.
 
 Logs go to `steno.listen`; the engine's own lines to `steno.session`.
+The shadow's go to `shadow.log`, the window's listener keeping
+`steno.log`.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import livesrc, migrate_legacy, projectnotes
+from . import livesrc, migrate_legacy, projectnotes, shadow
 from .detect import (
     DEFAULT_ALLOW,
     RecordingStream,
@@ -54,6 +59,7 @@ from .notices import (
     ERROR_NOTICE_EVERY_S,
     RECORDING_NOTIFICATION,
     Notice,
+    describe_notice,
     error_notice,
     notes_status_detail,
     project_notes_problem,
@@ -336,18 +342,6 @@ def minutes_since(started_at: float, now: float) -> str:
     return f"{seconds // 60}m {seconds % 60:02d}s"
 
 
-def describe_notice(notice: Notice) -> str:
-    """One line for a notice: its title, body, buttons and click."""
-    buttons = "".join(
-        f" [{label} -> {action}]" for label, action in notice.buttons
-    )
-    click = notice.action + (f" {notice.target}" if notice.target else "")
-    return (
-        f"{notice.id}: \"{notice.title}\" - {notice.body}{buttons}"
-        f" (click: {click})"
-    )
-
-
 def describe_stream(
     stream: RecordingStream, *, counts: bool, paused: bool
 ) -> str:
@@ -414,25 +408,36 @@ async def trace_mic(
         await asyncio.sleep(every_s)
 
 
-async def trace_window(every_s: float = TRACE_EVERY_S) -> None:
-    """Log each change in what the window's listener publishes."""
+async def trace_window(
+    trace: shadow.Trace, every_s: float = TRACE_EVERY_S
+) -> None:
+    """Log and trace each change in what the window's listener
+    publishes."""
     said = None
     while True:
-        now = describe_window(read_state())
+        state = read_state()
+        now = describe_window(state)
         if now != said:
             log.info("window: %s", now)
+            trace.status(
+                shadow.WINDOW, state["status"], state.get("detail", ""),
+                since=state.get("since"),
+            )
             said = now
         await asyncio.sleep(every_s)
 
 
-def shadow_sinks() -> Sinks:
-    """Sinks that only say what would reach the bar and the desktop."""
+def shadow_sinks(trace: shadow.Trace) -> Sinks:
+    """Sinks that only say what would reach the bar and the desktop,
+    in the log and in the trace `steno listen --compare` reads."""
 
     def publish(status: str, detail: str, _since: float | None) -> None:
         log.info("would publish %s", f"{status} {detail}".strip())
+        trace.status(shadow.SHADOW, status, detail)
 
     def notify(notice: Notice) -> None:
         log.info("would notify %s", describe_notice(notice))
+        trace.notice(notice)
 
     def withdraw(notice_id: str) -> None:
         log.info("would withdraw the %s notice", notice_id)
@@ -614,20 +619,50 @@ def _run_shadow(
     deny: tuple[str, ...],
     **engine_kw,
 ) -> int:
-    engine: Engine
-    listener = Listener(
-        shadow_sinks(), is_recording=lambda: engine.current is not None
-    )
-    engine = ShadowEngine(
-        emit=listener.on_event, root=root, allow=allow, deny=deny,
-        **engine_kw,
-    )
-    log.info(
-        "shadow: listening, recording nothing (pid %s, start hold %.0fs, "
-        "end grace %.0fs)", os.getpid(), engine.start_hold_s,
-        engine.end_grace_s,
-    )
-    asyncio.run(serve(engine, listener, [
-        trace_mic(allow=allow, deny=deny), trace_window(),
-    ]))
+    try:
+        lock = shadow.take_lock(shadow.lock_path(), pid=os.getpid())
+    except shadow.AlreadyRunning as running:
+        return refuse_second_shadow(running.pid)
+    with lock:
+        trace = shadow.Trace(shadow.trace_path(), pid=os.getpid())
+        engine: Engine
+        listener = Listener(
+            shadow_sinks(trace),
+            is_recording=lambda: engine.current is not None,
+        )
+        engine = ShadowEngine(
+            emit=listener.on_event, root=root, allow=allow, deny=deny,
+            **engine_kw,
+        )
+        log.info(
+            "shadow: listening, recording nothing (pid %s, start hold "
+            "%.0fs, end grace %.0fs); %s; trace in %s", os.getpid(),
+            engine.start_hold_s, engine.end_grace_s, source_line(),
+            trace.path,
+        )
+        try:
+            asyncio.run(serve(engine, listener, [
+                trace_mic(allow=allow, deny=deny), trace_window(trace),
+            ]))
+        finally:
+            trace.status(shadow.SHADOW, "off")
     return 0
+
+
+def refuse_second_shadow(pid: int) -> int:
+    """Say which shadow is running already. The exit status."""
+    log.error(
+        "a shadow listener is already running (pid %s); its log is %s",
+        pid or "?", shadow.shadow_log_path(),
+    )
+    return 1
+
+
+def source_line() -> str:
+    """Which tree this listener runs from, as the window's listener
+    logs it (`livesrc`), without taking the window's lease."""
+    tree = livesrc.package_tree(livesrc.__file__)
+    return livesrc.log_line(livesrc.describe(
+        tree, livesrc.git_head(tree),
+        os.environ.get(livesrc.DEFAULT_ROOT_ENV, ""),
+    ))

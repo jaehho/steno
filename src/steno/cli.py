@@ -182,7 +182,10 @@ def cmd_gui(args: argparse.Namespace) -> None:
 
 def cmd_listen(args: argparse.Namespace) -> None:
     """Listen for meetings with no window. `--shadow` records nothing
-    and logs what it would do, to run beside the window's listener."""
+    and logs what it would do, to run beside the window's listener;
+    `--compare` puts what each said side by side."""
+    if args.compare:
+        sys.exit(_compare_listeners())
     load_dotenv(config_dir() / ".env")
     log.configure(
         filename=log.SHADOW_LOG_FILENAME if args.shadow else log.LOG_FILENAME
@@ -203,6 +206,20 @@ def cmd_listen(args: argparse.Namespace) -> None:
         start_hold_s=args.start_hold,
         end_grace_s=args.end_grace,
     ))
+
+
+def _compare_listeners() -> int:
+    """Print each meeting in the shadow's trace as the window's
+    listener and the shadow recorded it. 1 when any of them differ."""
+    from . import shadow  # noqa: PLC0415  # only --compare reads the trace
+
+    meetings = shadow.compare(shadow.read_trace(shadow.trace_path()))
+    for line in shadow.report_lines(
+        meetings, trace=shadow.trace_path(), log=shadow.shadow_log_path(),
+        holder=shadow.lock_holder(shadow.lock_path()),
+    ):
+        print(line)
+    return int(any(m.verdict == shadow.DIFFER for m in meetings))
 
 
 def cmd_bar(args: argparse.Namespace) -> None:
@@ -1717,10 +1734,16 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
     p_listen = sub.add_parser(
         "listen", help="Listen for meetings with no window"
     )
-    p_listen.add_argument(
+    listen_mode = p_listen.add_mutually_exclusive_group()
+    listen_mode.add_argument(
         "--shadow", action="store_true",
         help="Record nothing: log what it would do, beside the window's "
              "listener",
+    )
+    listen_mode.add_argument(
+        "--compare", action="store_true",
+        help="Show each meeting as the window's listener and the shadow "
+             "recorded it, and whether they agree",
     )
     _add_detection_flags(p_listen)
     p_listen.add_argument("--brief", type=Path, default=argparse.SUPPRESS,
