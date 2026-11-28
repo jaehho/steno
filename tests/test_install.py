@@ -85,8 +85,9 @@ class Install(unittest.TestCase):
         """Every file under scratch: {path: (mode, content)}.
 
         Whatever has strayed outside the prefix and the data directory,
-        into HOME say, shows up here. The shared cache is left out: the
-        desktop database tool owns it, and it outlives any one entry.
+        into HOME say, shows up here. The shared caches are left out:
+        the desktop database and icon cache tools own them, and they
+        outlive any one entry.
         """
         found = {}
         for path in self.scratch.rglob("*"):
