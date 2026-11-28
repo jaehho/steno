@@ -13,6 +13,7 @@ todo's text rather than its position in a list.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -28,6 +29,8 @@ from .room import recorded_in_room
 
 NOTES_FILENAME = "notes.md"
 TODOS_FILENAME = "todos.json"
+
+log = logging.getLogger("steno.notes")
 
 # Models vary: a bullet as `- x`, `* x` or `1. x` (`citations.BULLET_RE`),
 # and an owner as `**You**`, `**You:**`, `**You**:` or a `### You` heading.
@@ -659,6 +662,22 @@ def _source_tail(session_dir: Path, todo: Todo) -> str:
     return todo.src[len(prefix):] if todo.src.startswith(prefix) else todo.key
 
 
+def read_waiting_list(session_dir: Path, *, otherwise: str) -> str | None:
+    """asst's Waiting list as asst spells it (`asstlink.waiting_list`),
+    or None when there is none. asst not answering gives None as well,
+    which reads like having no such list and is not, so that case is
+    logged with `otherwise`: what happens to this meeting's promises of
+    theirs instead."""
+    names = asstlink.fetch_list_names()
+    if names is None:
+        log.warning(
+            "%s: asst did not answer for its lists; %s",
+            session_dir.name, otherwise,
+        )
+        return None
+    return asstlink.waiting_list(names)
+
+
 def file_with_asst(session_dir: Path, todos: list[Todo]) -> list[Todo]:
     """Push unfiled action items to asst, keeping the returned ids.
 
@@ -686,7 +705,10 @@ def file_with_asst(session_dir: Path, todos: list[Todo]) -> list[Todo]:
         t.owner == "them" and t.open and not t.uid and not t.held
         for t in todos
     ):
-        waiting = asstlink.waiting_list(asstlink.list_names())
+        waiting = read_waiting_list(
+            session_dir, otherwise="what others promised stays unfiled; "
+            "`steno todos --waiting --file` files it",
+        )
         if waiting:
             plan += waiting_plan(
                 todos, list_name=waiting, meeting=meeting_day(session_dir)
@@ -725,7 +747,10 @@ def follow_new_owner(session_dir: Path, rows: Sequence[Todo]) -> int:
     if not rows or not asstlink.available():
         return 0
     theirs = any(t.owner == "them" for t in rows)
-    waiting = asstlink.waiting_list(asstlink.list_names()) if theirs else None
+    waiting = read_waiting_list(
+        session_dir, otherwise="a task now theirs stays in the list it "
+        "was filed in, and no later summary moves it",
+    ) if theirs else None
     yours = any(t.owner != "them" for t in rows)
     mine = asstlink.target_list(session_dir) if yours else None
     moved = 0
