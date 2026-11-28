@@ -387,6 +387,11 @@ class TestShadowCommand(unittest.TestCase):
         self.assertEqual(
             json.loads(self.state.read_text())["pid"], os.getpid()
         )
+        # Its own log, read after a login with no terminal; never the
+        # window's listener's, which two processes would rotate apart.
+        logs = self.tmp / "state" / "steno"
+        self.assertIn("would delete", (logs / "shadow.log").read_text())
+        self.assertFalse((logs / "steno.log").exists())
 
 
 if __name__ == "__main__":

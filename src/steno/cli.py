@@ -184,8 +184,9 @@ def cmd_listen(args: argparse.Namespace) -> None:
     """Listen for meetings with no window. `--shadow` records nothing
     and logs what it would do, to run beside the window's listener."""
     load_dotenv(config_dir() / ".env")
-    if not args.shadow:
-        log.configure()
+    log.configure(
+        filename=log.SHADOW_LOG_FILENAME if args.shadow else log.LOG_FILENAME
+    )
     log.to_stderr()
     if not args.shadow:
         _preflight()
