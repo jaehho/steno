@@ -662,7 +662,7 @@ def _source_tail(session_dir: Path, todo: Todo) -> str:
     return todo.src[len(prefix):] if todo.src.startswith(prefix) else todo.key
 
 
-def read_waiting_list(session_dir: Path, *, otherwise: str) -> str | None:
+def _read_waiting_list(session_dir: Path, *, otherwise: str) -> str | None:
     """asst's Waiting list as asst spells it (`asstlink.waiting_list`),
     or None when there is none. asst not answering gives None as well,
     which reads like having no such list and is not, so that case is
@@ -705,7 +705,7 @@ def file_with_asst(session_dir: Path, todos: list[Todo]) -> list[Todo]:
         t.owner == "them" and t.open and not t.uid and not t.held
         for t in todos
     ):
-        waiting = read_waiting_list(
+        waiting = _read_waiting_list(
             session_dir, otherwise="what others promised stays unfiled; "
             "`steno todos --waiting --file` files it",
         )
@@ -747,7 +747,7 @@ def follow_new_owner(session_dir: Path, rows: Sequence[Todo]) -> int:
     if not rows or not asstlink.available():
         return 0
     theirs = any(t.owner == "them" for t in rows)
-    waiting = read_waiting_list(
+    waiting = _read_waiting_list(
         session_dir, otherwise="a task now theirs stays in the list it "
         "was filed in, and no later summary moves it",
     ) if theirs else None
