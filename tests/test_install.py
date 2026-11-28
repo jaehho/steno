@@ -90,9 +90,10 @@ class Install(unittest.TestCase):
         outlive any one entry.
         """
         found = {}
+        skip = SHARED | {ICON_CACHE}
         for path in self.scratch.rglob("*"):
             rel = path.relative_to(self.scratch).as_posix()
-            if rel in SHARED | {ICON_CACHE} or (path.is_dir() and not path.is_symlink()):
+            if rel in skip or (path.is_dir() and not path.is_symlink()):
                 continue
             content = path.readlink() if path.is_symlink() else \
                 path.read_bytes()
