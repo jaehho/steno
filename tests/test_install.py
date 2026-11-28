@@ -31,8 +31,13 @@ INSTALLED = {
     f"share/applications/{ENTRY}",
     f"share/{ICON}",
 }
-# update-desktop-database keeps this beside every entry, not just ours.
-SHARED = "share/applications/mimeinfo.cache"
+# update-desktop-database keeps these beside every entry, not just ours.
+# intent.cache since desktop-file-utils 0.29; written even when no entry
+# declares an intent.
+SHARED = {
+    "share/applications/mimeinfo.cache",
+    "share/applications/intent.cache",
+}
 # gtk-update-icon-cache writes this beside the icon theme, not just ours.
 ICON_CACHE = "share/icons/hicolor/icon-theme.cache"
 
@@ -86,7 +91,7 @@ class Install(unittest.TestCase):
         found = {}
         for path in self.scratch.rglob("*"):
             rel = path.relative_to(self.scratch).as_posix()
-            if rel in {SHARED, ICON_CACHE} or (path.is_dir() and not path.is_symlink()):
+            if rel in SHARED | {ICON_CACHE} or (path.is_dir() and not path.is_symlink()):
                 continue
             content = path.readlink() if path.is_symlink() else \
                 path.read_bytes()
