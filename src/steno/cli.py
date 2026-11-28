@@ -180,12 +180,28 @@ def cmd_gui(args: argparse.Namespace) -> None:
     ))
 
 
+# Plain `steno listen`, until #46 step 2 lets it record.
+LISTEN_RECORDS_LATER = (
+    "steno listen records nothing yet: recording without the window "
+    "waits for #46 step 2, its notification with Stop and Don't record. "
+    "Use `steno listen --shadow` beside the window's listener, or "
+    "`steno gui --background` to record."
+)
+
+
 def cmd_listen(args: argparse.Namespace) -> None:
-    """Listen for meetings with no window. `--shadow` records nothing
-    and logs what it would do, to run beside the window's listener;
-    `--compare` puts what each said side by side."""
+    """The listener without the window (#46). `--shadow` records
+    nothing and logs what it would do, to run beside the window's
+    listener; `--compare` puts what each said side by side."""
     if args.compare:
         sys.exit(_compare_listeners())
+    if not args.shadow:
+        # A call recorded here would have no notification, no Stop or
+        # Don't record, and no name on the bus, so `steno toggle` and
+        # `steno show` would start the window's listener beside it and
+        # record it twice. Step 2 removes this refusal.
+        print(LISTEN_RECORDS_LATER, file=sys.stderr)
+        sys.exit(2)
     load_dotenv(config_dir() / ".env")
     log.configure(
         filename=log.SHADOW_LOG_FILENAME if args.shadow else log.LOG_FILENAME
@@ -1776,7 +1792,9 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
     p_gui.set_defaults(func=cmd_gui)
 
     p_listen = sub.add_parser(
-        "listen", help="Listen for meetings with no window"
+        "listen",
+        help="The listener without the window, for now beside it (#46): "
+             "--shadow or --compare",
     )
     listen_mode = p_listen.add_mutually_exclusive_group()
     listen_mode.add_argument(

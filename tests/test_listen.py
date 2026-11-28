@@ -7,6 +7,7 @@ run of the command puts a fake `pactl` on PATH.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import signal
@@ -15,10 +16,12 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
 from steno import listener, session
+from steno.cli import main
 from steno.detect import MeetingEvent, RecordingStream
 from steno.events import (
     EngineError,
@@ -268,6 +271,27 @@ class TestBesideAnotherListener(unittest.TestCase):
                 self.assertEqual(listener.run(shadow=False), 1)
         self.assertIn("already listening (idle)", said.output[0])
         prepared.assert_not_called()
+
+
+class TestPlainListen(unittest.TestCase):
+    def test_it_does_not_record_before_step_two(self):
+        """Recording with no notification and no Stop waits for #46
+        step 2; until then only --shadow and --compare run."""
+        err = io.StringIO()
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        # `main` looks for pre-steno folders before it runs a command.
+        dirs = {"XDG_CONFIG_HOME": scratch.name, "XDG_DATA_HOME": scratch.name}
+        with mock.patch.dict(os.environ, dirs), \
+             mock.patch.object(sys, "argv", ["steno", "listen"]), \
+             mock.patch.object(listener, "run") as ran, \
+             redirect_stderr(err), \
+             self.assertRaises(SystemExit) as stopped:
+            main()
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("#46 step 2", err.getvalue())
+        self.assertIn("steno listen --shadow", err.getvalue())
+        ran.assert_not_called()
 
 
 class TestWindowSession(unittest.TestCase):
