@@ -299,7 +299,8 @@ def cmd_autostart(args: argparse.Namespace) -> None:
         else:
             autostart.disable()
             if compositor is not None:
-                print(f"still started by {compositor}; remove that line to stop it")
+                print(f"still started by {compositor}; remove that line to "
+                      "stop it")
         if shadow_line is not None:
             print(f"the shadow listener is still started by {shadow_line}; "
                   "remove that line to stop it")

@@ -469,12 +469,13 @@ class Meeting:
 
 
 NO_BUTTONS = "the shadow hears no buttons"
+BY_HAND = f"started by hand in the window; {NO_BUTTONS}"
 
 
 def window_alone(window: Span) -> Verdict:
     """A recording only the window made."""
     if window.app == MANUAL:
-        return Verdict(PARTIAL, (f"started by hand in the window; {NO_BUTTONS}",))
+        return Verdict(PARTIAL, (BY_HAND,))
     if window.start < window.watched_from:
         return Verdict(PARTIAL, ("it began before the shadow started",))
     return Verdict(DIFFER, ("the shadow did not detect it",))
@@ -491,7 +492,7 @@ def side_by_side(window: Span, shadow: Span, *, within_s: float) -> Verdict:
     """One meeting both recorded: the same app, start and end, and the
     same end to it, unless a button the shadow cannot hear decided."""
     if window.app == MANUAL:
-        return Verdict(PARTIAL, (f"started by hand in the window; {NO_BUTTONS}",))
+        return Verdict(PARTIAL, (BY_HAND,))
     if window.start < window.watched_from:
         return Verdict(PARTIAL, ("it began before the shadow started",))
     differ: list[str] = []
@@ -601,7 +602,9 @@ def compare(
 def gap_words(gap_s: float) -> str:
     """A signed gap as "12s later" or "5m 00s earlier"."""
     size = abs(gap_s)
-    words = f"{size:.0f}s" if size < SECONDS_PER_MINUTE else duration_text(size)
+    words = (
+        f"{size:.0f}s" if size < SECONDS_PER_MINUTE else duration_text(size)
+    )
     return f"{words} {'later' if gap_s > 0 else 'earlier'}"
 
 
@@ -615,7 +618,9 @@ def duration_text(seconds: float) -> str:
 
 
 SPAN_ENDS = {
-    WINDOW: {KEPT: "kept", DELETED: "deleted", UNKNOWN: "its listener stopped"},
+    WINDOW: {
+        KEPT: "kept", DELETED: "deleted", UNKNOWN: "its listener stopped",
+    },
     SHADOW: {
         KEPT: "would keep", DELETED: "would delete",
         UNKNOWN: "the shadow stopped",
@@ -643,7 +648,9 @@ def describe_meeting(meeting: Meeting) -> list[str]:
     first = meeting.window or meeting.shadow
     assert first is not None  # `judge` makes no meeting without one
     day = time.strftime("%a %d %b", time.localtime(first.start))
-    lines = [f"{day} {clock_text(first.start)}  {first.app}  {meeting.verdict}"]
+    lines = [
+        f"{day} {clock_text(first.start)}  {first.app}  {meeting.verdict}"
+    ]
     lines += [
         f"  {describe_span(span)}"
         for span in (meeting.window, meeting.shadow)

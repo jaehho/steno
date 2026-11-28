@@ -55,7 +55,8 @@ def started_by_compositor(mark: str = MARK) -> Path | None:
             continue
         for line in text.splitlines():
             # Whole-line comments only: the mark itself contains Lua's `--`.
-            if mark in line and not line.lstrip().startswith(("--", "#", "//")):
+            commented = line.lstrip().startswith(("--", "#", "//"))
+            if mark in line and not commented:
                 return path
     return None
 

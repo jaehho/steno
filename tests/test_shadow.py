@@ -158,7 +158,9 @@ class TestCompare(unittest.TestCase):
         """The shadow cannot hear the button, so it kept recording until
         the call ended."""
         meeting = self.only(
-            Trail().shadow_meeting(100, 900).window_meeting(100, 300, kept=False)
+            Trail()
+            .shadow_meeting(100, 900)
+            .window_meeting(100, 300, kept=False)
         )
         self.assertEqual(meeting.verdict, "partial")
         [reason] = meeting.reasons
@@ -183,7 +185,9 @@ class TestCompare(unittest.TestCase):
 
     def test_kept_against_deleted_without_ask_differs(self):
         meeting = self.only(
-            Trail().shadow_meeting(100, 900, kept=False).window_meeting(100, 900)
+            Trail()
+            .shadow_meeting(100, 900, kept=False)
+            .window_meeting(100, 900)
         )
         self.assertEqual(meeting.verdict, "differ")
         self.assertEqual(meeting.reasons, (
