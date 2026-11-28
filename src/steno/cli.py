@@ -1405,7 +1405,7 @@ def _cmd_waiting(args: argparse.Namespace, *, today: _dt.date) -> None:
 def _waiting_list_or_exit() -> str:
     """asst's Waiting list as asst spells it. Without one (or with asst
     off), say how to make it and exit 1. When asst does not answer,
-    which is not the same as having no such list, say that and exit 1."""
+    which is not the same as having no such list, say so and exit 1."""
     names = asstlink.fetch_list_names() if asstlink.available() else []
     if names is None:
         print(
