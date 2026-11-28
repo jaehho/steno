@@ -28,7 +28,12 @@ class AutostartCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.config = Path(self.tmp.name)
-        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.config)})
+        # XDG_DATA_HOME too: `steno.cli.main` looks for pre-steno
+        # folders before it runs a command.
+        env = mock.patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": str(self.config),
+            "XDG_DATA_HOME": str(self.config / "data"),
+        })
         env.start()
         self.addCleanup(env.stop)
         self.system = self.config / "etc-autostart" / autostart.FILENAME

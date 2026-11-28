@@ -95,6 +95,14 @@ class TestShadowEngine(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.mode = "auto"
+        # Both engines read the pause file from the config folder, and
+        # remove one that has run out: never the person's own.
+        env = mock.patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": str(self.tmp / "config"),
+            "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
 
     def engine(
         self,
