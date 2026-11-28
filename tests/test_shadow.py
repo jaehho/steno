@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from steno import shadow
-from steno.notices import recording_notice
+from steno.notices import error_notice, recording_notice
 from steno.state import MANUAL
 
 APP = "ZOOM VoiceEngine"
@@ -291,6 +291,14 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(
             [w.start - s.start for w, s in map(sides, meetings)], [1, 2]
         )
+
+    def test_an_error_between_meetings_goes_with_neither(self):
+        trail = Trail().notice(
+            error_notice("engine", "detection failed: retrying"), at=50
+        )
+        trail.shadow_meeting(100, 900).window_meeting(100, 900)
+        _, shade = sides(self.only(trail))
+        self.assertEqual([n.id for n in shade.notices], ["recording"])
 
     def test_the_recording_notice_goes_with_its_meeting(self):
         meeting = self.only(

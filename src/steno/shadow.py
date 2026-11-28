@@ -36,7 +36,7 @@ from typing import IO, NamedTuple
 
 from . import runtime_dir
 from .log import SHADOW_LOG_FILENAME, log_path
-from .notices import Notice, describe_notice
+from .notices import RECORDING_NOTIFICATION, Notice, describe_notice
 from .state import MANUAL
 
 TRACE_FILENAME = "shadow.jsonl"
@@ -335,11 +335,17 @@ class _Writer:
         return self.spans
 
     def _add_notice(self, record: object) -> None:
+        """A notice goes with the shadow's recording under way, and
+        the recording notice with the one it announces. Any other
+        between meetings (an error while listening) with none."""
         notice = notice_from(record)
         if notice is None:
             return
         current = self.open.get(SHADOW)
-        (current.notices if current else self.pending).append(notice)
+        if current is not None:
+            current.notices.append(notice)
+        elif notice.id == RECORDING_NOTIFICATION:
+            self.pending = [notice]
 
     def _begin(self, side: str, app: str, t: float) -> None:
         other = SHADOW if side == WINDOW else WINDOW
