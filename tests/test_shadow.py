@@ -154,25 +154,31 @@ class TestCompare(unittest.TestCase):
         )
         self.assertEqual(meeting.verdict, "agree")
 
-    def test_dont_record_in_the_window_is_partial(self):
-        """The shadow cannot hear the button, so it kept recording until
-        the call ended."""
+    def test_a_deletion_in_the_window_first_is_partial(self):
+        """Don't record, which the shadow cannot hear, or a window that
+        ended the call by itself: the trace cannot tell them apart, so
+        the reason says which it is in either case."""
         meeting = self.only(
             Trail()
             .shadow_meeting(100, 900)
             .window_meeting(100, 300, kept=False)
         )
         self.assertEqual(meeting.verdict, "partial")
-        [reason] = meeting.reasons
-        self.assertIn("Don't record in the window ended it", reason)
-        self.assertIn("the shadow hears no buttons", reason)
+        self.assertEqual(meeting.reasons, (
+            f"the window ended it at {shadow.clock_text(T0 + 300)}, "
+            "10m 00s before the shadow: Don't record, if you pressed it "
+            "then (the shadow hears no buttons); if you pressed nothing, "
+            "the two disagree",
+        ))
 
-    def test_stop_in_the_window_is_partial(self):
+    def test_a_window_that_ends_and_keeps_first_is_partial(self):
         meeting = self.only(
             Trail().shadow_meeting(100, 900).window_meeting(100, 300)
         )
         self.assertEqual(meeting.verdict, "partial")
-        self.assertIn("Stop in the window ended it", meeting.reasons[0])
+        [reason] = meeting.reasons
+        self.assertIn("before the shadow: Stop, if you pressed it", reason)
+        self.assertIn("if you pressed nothing, the two disagree", reason)
 
     def test_keep_under_ask_is_partial(self):
         meeting = self.only(
@@ -181,7 +187,9 @@ class TestCompare(unittest.TestCase):
             .window_meeting(100, 900)
         )
         self.assertEqual(meeting.verdict, "partial")
-        self.assertIn("Keep was pressed", meeting.reasons[0])
+        [reason] = meeting.reasons
+        self.assertIn("would have deleted it: Keep, if you pressed", reason)
+        self.assertIn("if you pressed nothing, the two disagree", reason)
 
     def test_kept_against_deleted_without_ask_differs(self):
         meeting = self.only(

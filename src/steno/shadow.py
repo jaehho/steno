@@ -16,9 +16,11 @@ recordings (`Span`, from "recording" to the status after it) and puts
 the window's and the shadow's recording of a meeting side by side
 (`Meeting`). They agree when they start and end within
 `AGREE_WITHIN_S` of each other on the same app and come to the same
-end. The shadow hears no buttons, so a recording the window started
-by hand, or one that Stop, Don't record or Keep decided, is "partial"
-rather than a disagreement.
+end. The shadow hears no buttons, and the trace cannot tell a press
+from a window that decided otherwise. So a recording the window
+started by hand is "partial", and so is one the window ended first,
+or kept where the shadow would delete it: the reason names the button
+that would explain it, and says the two disagree if none was pressed.
 
 No engine or GUI import: `--compare` only reads files.
 """
@@ -526,8 +528,9 @@ def compare_ends(window: Span, shadow: Span, *, within_s: float) -> Verdict:
     if end_gap > within_s:
         button = "Don't record" if window.outcome == DELETED else "Stop"
         return Verdict(PARTIAL, (
-            f"{button} in the window ended it at {clock_text(window.end)}; "
-            f"{NO_BUTTONS}",
+            f"the window ended it at {clock_text(window.end)}, "
+            f"{duration_words(end_gap)} before the shadow: "
+            f"{if_pressed(button)}",
         ))
     if end_gap < -within_s:
         return Verdict(DIFFER, (f"the shadow ended {gap_words(end_gap)}",))
@@ -553,13 +556,22 @@ def compare_outcomes(window: Span, shadow: Span) -> Verdict:
         return Verdict(AGREE, ())
     if window.outcome == KEPT and offered_keep(shadow):
         return Verdict(PARTIAL, (
-            "consent ask: the window kept it, so Keep was pressed; "
-            f"{NO_BUTTONS} and would have deleted it",
+            "consent ask: the window kept it and the shadow would have "
+            f"deleted it: {if_pressed('Keep')}",
         ))
     return Verdict(DIFFER, (
         f"the window {window.outcome} it and the shadow would have "
         f"{shadow.outcome} it",
     ))
+
+
+def if_pressed(button: str) -> str:
+    """What explains a difference only a button could make, and what
+    it is if that button was not pressed."""
+    return (
+        f"{button}, if you pressed it then ({NO_BUTTONS}); if you "
+        "pressed nothing, the two disagree"
+    )
 
 
 def offered_keep(shadow: Span) -> bool:
@@ -601,11 +613,13 @@ def compare(
 
 def gap_words(gap_s: float) -> str:
     """A signed gap as "12s later" or "5m 00s earlier"."""
+    return f"{duration_words(gap_s)} {'later' if gap_s > 0 else 'earlier'}"
+
+
+def duration_words(gap_s: float) -> str:
+    """The size of a gap as "12s" or "5m 00s"."""
     size = abs(gap_s)
-    words = (
-        f"{size:.0f}s" if size < SECONDS_PER_MINUTE else duration_text(size)
-    )
-    return f"{words} {'later' if gap_s > 0 else 'earlier'}"
+    return f"{size:.0f}s" if size < SECONDS_PER_MINUTE else duration_text(size)
 
 
 def clock_text(t: float) -> str:
