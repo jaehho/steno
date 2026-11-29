@@ -1506,11 +1506,17 @@ def _cmd_waiting(args: argparse.Namespace, *, today: _dt.date) -> None:
 
 def _waiting_list_or_exit() -> str:
     """asst's Waiting list as asst spells it. Without one (or with asst
-    off), say how to make it and exit 1."""
-    found = (
-        asstlink.waiting_list(asstlink.list_names())
-        if asstlink.available() else None
-    )
+    off), say how to make it and exit 1. When asst does not answer,
+    which is not the same as having no such list, say so and exit 1."""
+    names = asstlink.fetch_list_names() if asstlink.available() else []
+    if names is None:
+        print(
+            "asst did not answer, so steno cannot tell whether it has a "
+            f"{asstlink.WAITING_LIST} list; nothing was filed. Run this "
+            "again once asst answers (is asstd running?)", file=sys.stderr,
+        )
+        sys.exit(1)
+    found = asstlink.waiting_list(names)
     if found is None:
         name = asstlink.WAITING_LIST
         print(

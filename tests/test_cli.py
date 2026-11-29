@@ -780,7 +780,9 @@ class TestNamedCommandsStillReachIt(ArchiveCase):
              redirect_stdout(out):
             cli._summarize_one(self.away, "m", None)
         self.assertIn("summary.md", out.getvalue())
-        self.assertNotIn("todo", out.getvalue())
+        # Not in the folder's path, which sits under TMPDIR and may say
+        # "todo" itself.
+        self.assertNotIn("todo", out.getvalue().replace(str(self.away), ""))
         self.assertTrue(load_todos(self.away)[0].dropped)
 
     def test_todos_never_lists_a_row_closed_with_a_meeting(self):

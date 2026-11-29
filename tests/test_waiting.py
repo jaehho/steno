@@ -202,9 +202,23 @@ class TestFiling(FilingCase):
 
     def test_no_waiting_list_files_nothing_of_theirs(self):
         asst = self._asst("lab")
-        sync_todos(self.dir, SUMMARY)
+        with self.assertNoLogs("steno.notes", "WARNING"):
+            sync_todos(self.dir, SUMMARY)
         (mine,) = asst.tasks()
         self.assertEqual(mine["list_name"], "lab")
+        theirs = [t for t in load_todos(self.dir) if t.owner == "them"]
+        self.assertTrue(all(not t.uid for t in theirs))
+
+    def test_asst_not_answering_is_logged_apart_from_no_list(self):
+        """Nothing of theirs files either way, but the list may well be
+        there, so the log says which it was."""
+        asst = self._asst("lab", "Waiting")
+        asst.down = True
+        with self.assertLogs("steno.notes", "WARNING") as logs:
+            sync_todos(self.dir, SUMMARY)
+        (line,) = logs.output
+        self.assertIn(f"{SESSION}: asst did not answer", line)
+        self.assertIn("steno todos --waiting --file", line)
         theirs = [t for t in load_todos(self.dir) if t.owner == "them"]
         self.assertTrue(all(not t.uid for t in theirs))
 
@@ -340,10 +354,24 @@ class TestChangingHands(FilingCase):
         asst = self._asst("lab")
         sync_todos(self.dir, SUMMARY)
         uid = self.row(FIGURES).uid
-        sync_todos(self.dir, SWAPPED)
+        with self.assertNoLogs("steno.notes", "WARNING"):
+            sync_todos(self.dir, SWAPPED)
         task = self.task(asst, uid)
         self.assertEqual((task["list_name"], task["title"]),
                          ("lab", PREFIX + FIGURES))
+
+    def test_asst_not_answering_is_logged_apart_from_no_list(self):
+        asst = self._asst("lab", "Waiting")
+        sync_todos(self.dir, SUMMARY)
+        uid = self.row(FIGURES).uid
+        asst.down = True
+        with self.assertLogs("steno.notes", "WARNING") as logs:
+            sync_todos(self.dir, SWAPPED)
+        (line,) = logs.output
+        self.assertIn(f"{SESSION}: asst did not answer", line)
+        self.assertIn("stays in the list it was filed in", line)
+        asst.down = False
+        self.assertEqual(self.task(asst, uid)["list_name"], "lab")
 
     def test_a_task_moved_by_hand_is_not_moved_back(self):
         asst = self._asst("lab", "thesis", "Waiting")
@@ -428,6 +456,22 @@ class TestCli(unittest.TestCase):
         self.assertEqual(stop.exception.code, 1)
         self.assertIn("asst list new Waiting", err.getvalue())
         self.assertEqual(asst.calls("add"), [])
+
+    def test_file_with_asst_down_says_it_did_not_answer(self):
+        """Not that asst has no Waiting list: it may well have one."""
+        asst = self._fake("lab", "Waiting")
+        asst.down = True
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            self._run(date(2026, 10, 14), file=True)
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("asst did not answer", err.getvalue())
+        self.assertNotIn("asst list new", err.getvalue())
+        self.assertEqual(asst.calls("add"), [])
+        self.assertTrue(all(not t.uid for t in load_todos(self.dir)))
 
     def test_listing_says_how_late_each_is(self):
         out = self._run(date(2026, 10, 20))

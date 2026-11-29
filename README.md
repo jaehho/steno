@@ -137,7 +137,11 @@ side moves its task to match. `steno todos --waiting` lists those promises and
 when to ask; `--file` puts the ones from meetings summarized before the list
 existed into it, undated where the day to ask has passed, so they wait in the
 list rather than pile into Overdue, and `--dry-run` prints the asst commands
-that would run, and runs none. A task reaches asst with the date the meeting gave it, if it gave one, worked out
+that would run, and runs none. A summary that lands while asst does not answer
+files none of theirs either, and says so: the app in
+`~/.local/state/steno/steno.log`, a `steno` command such as `summarize` on
+the terminal; `--file` files them later, and itself says when asst did not answer rather
+than that there is no Waiting list. A task reaches asst with the date the meeting gave it, if it gave one, worked out
 from the day of the meeting, and a note that says which meeting it came from. asst's **Open
 meeting** opens it, and so does `steno show NAME`. A date you change in asst
 stays changed; Steno sends it only once. The model's action
