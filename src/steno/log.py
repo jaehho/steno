@@ -19,22 +19,28 @@ from . import APP_NAME
 
 MAX_BYTES = 512 * 1024
 BACKUPS = 2
+LOG_FILENAME = "steno.log"
+# The shadow listener's own file (#46): it runs beside the window's
+# listener, and two processes rotating one file lose lines.
+SHADOW_LOG_FILENAME = "shadow.log"
 
 
-def log_path() -> Path:
+def log_path(filename: str = LOG_FILENAME) -> Path:
     """Where the running app writes its log. Wiped only by a state clear."""
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / APP_NAME / "steno.log"
+    return Path(base) / APP_NAME / filename
 
 
-def configure(level: int = logging.INFO) -> Path:
-    """Send `steno.*` loggers to `log_path()`. Returns that path.
+def configure(
+    level: int = logging.INFO, *, filename: str = LOG_FILENAME
+) -> Path:
+    """Send `steno.*` loggers to `log_path(filename)`. Returns that path.
 
     Idempotent: calling it again leaves the one handler in place. Safe
     from both the CLI and the GUI; never raises, since a missing
     directory must not stop a meeting from being recorded.
     """
-    path = log_path()
+    path = log_path(filename)
     root = logging.getLogger("steno")
     for existing in list(root.handlers):
         if getattr(existing, "steno_file", False):
@@ -55,3 +61,21 @@ def configure(level: int = logging.INFO) -> Path:
     root.addHandler(handler)
     root.setLevel(level)
     return path
+
+
+def to_stderr(level: int = logging.INFO) -> None:
+    """Also send `steno.*` loggers to stderr, as `steno listen` does.
+
+    Idempotent, like `configure`.
+    """
+    root = logging.getLogger("steno")
+    for existing in root.handlers:
+        if getattr(existing, "steno_stderr", False):
+            return
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    handler.steno_stderr = True  # type: ignore[attr-defined]
+    root.addHandler(handler)
+    root.setLevel(level)

@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from steno import claude, realign, room, session, speakers, transcribe
+from steno import claude, notices, realign, room, session, speakers, transcribe
 from steno.events import NotesStatus
 from steno.notes import (
     decide_owner,
@@ -605,9 +605,9 @@ class TestWords(unittest.TestCase):
 
         self.assertEqual(words.session_badge(2, 3), "2 to do · 3 to sort")
         self.assertEqual(words.session_badge(0, 1), "1 to sort")
-        self.assertEqual(words.summary_ready_body(0),
+        self.assertEqual(notices.summary_ready_body(0),
                          "Summary and todos are ready.")
-        self.assertIn("its 3 to-dos are yours", words.summary_ready_body(3))
+        self.assertIn("its 3 to-dos are yours", notices.summary_ready_body(3))
 
 
 class TestRealign(Scratch):

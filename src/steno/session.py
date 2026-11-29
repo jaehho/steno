@@ -871,13 +871,19 @@ def new_session_dir(root: Path, started_at: float) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     stamp = started_at
     while True:
-        path = root / time.strftime("%Y%m%d-%H%M%S", time.localtime(stamp))
+        path = root / session_name(stamp)
         try:
             path.mkdir()
         except FileExistsError:
             stamp += 1
         else:
             return path
+
+
+def session_name(started_at: float) -> str:
+    """The folder name of a meeting that started at `started_at` (Unix
+    time), in the zone glibc has loaded."""
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(started_at))
 
 
 def _rewrite_meta(session_dir: Path, started_at: float, app: str, manual: bool) -> None:

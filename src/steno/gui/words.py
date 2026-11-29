@@ -10,20 +10,16 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from .. import citations, speakers
 from ..notesjob import NotesPhase, NotesState
+from ..notices import notes_running_text
 from ..playback import format_offset
-
-if TYPE_CHECKING:
-    from ..projectnotes import Result
 
 SECONDS_PER_HOUR = 3600
 SECONDS_PER_MINUTE = 60
 MIN_WRAP_PARTS = 3  # token + two spans before wrapping kicks in
-# Files a toast names before it says "…".
-NAMED_AT_MOST = 2
 
 # Headings in the summary that the page already shows some other way: the title
 # is the page title, the TL;DR needs no label on top of the summary itself, and
@@ -45,11 +41,6 @@ SUMMARIZE_AGAIN = "summarize"
 
 # A meeting in a room (steno.room): its recording waits on the laptop for
 # the user's word that everyone agreed, and its to-dos wait to be sorted.
-ROOM_KEPT_TITLE = "Recorded in a room"
-ROOM_KEPT_BODY = (
-    "Nothing has left this laptop. Open it to transcribe it once "
-    "everyone there has agreed."
-)
 ROOM_KEPT_SLOT = (
     "Recorded in a room, and kept on this laptop: nothing has gone to "
     "Deepgram or the model. Once everyone who spoke has agreed, "
@@ -296,14 +287,6 @@ def session_badge(open_todos: int, to_sort: int) -> str:
     return " · ".join(p for p in (todo_count(open_todos), to_sort_count(to_sort)) if p)
 
 
-def summary_ready_body(to_sort: int) -> str:
-    """The notification's line when a summary lands."""
-    if not to_sort:
-        return "Summary and todos are ready."
-    which = "its to-do is" if to_sort == 1 else f"its {to_sort} to-dos are"
-    return f"Summary ready. Said in a room: say whether {which} yours."
-
-
 def owed_label(n: int) -> str:
     """The sidebar's cross-meeting count: what you still owe, everywhere."""
     return f"{n} to-do{'' if n == 1 else 's'} open"
@@ -393,26 +376,6 @@ def unarchived_toast(title: str, filed: int, failed: int = 0) -> str:
     return ""
 
 
-def project_notes_problem(result: Result) -> str:
-    """What to tell the person when a meeting's project notes were not
-    written all the way, "" when there is nothing to tell.
-
-    A page that is not steno's to replace is left as it is and named;
-    a write that failed says why. A meeting with no project, or notes
-    switched off, is not a problem and says nothing.
-    """
-    if result.error:
-        return f"Project notes: {result.error}"
-    left = result.skipped
-    if not left:
-        return ""
-    shown = left[:NAMED_AT_MOST]
-    names = ", ".join(c.path.name for c in shown)
-    if len(left) > len(shown):
-        names += ", …"
-    return f"Project notes: left {names} as it is ({left[0].note})"
-
-
 def nothing_open(archived: int) -> tuple[str, str]:
     """(title, description) of the page with no meeting on it."""
     if archived:
@@ -454,13 +417,6 @@ def status_card(
         left = max(0, int(((paused_until or now) - now) / 60))
         return "Paused", f"Listening again in {left} min", "Resume"
     return "Listening", "Records when an app uses the mic", "Record"
-
-
-def notes_running_text(phase: NotesPhase | None) -> str:
-    """What to say while a notes job is under way."""
-    if phase is NotesPhase.TRANSCRIBING:
-        return "Transcribing your side…"
-    return "Writing the summary…"
 
 
 def summary_missing(  # noqa: PLR0913 - every state the slot can be in

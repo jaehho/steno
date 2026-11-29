@@ -31,8 +31,6 @@ from .. import (
     icon_host_report,
     icon_theme_dir,
     livesrc,
-    migrate_legacy,
-    projectnotes,
     zone,
 )
 from .. import log as steno_log
@@ -48,40 +46,38 @@ from ..events import (
     StatusChanged,
     SummaryReady,
 )
-from ..kept import mark_all
+from ..listener import (
+    REPUBLISH_S,
+    SYNC_EVERY_S,
+    SYNC_FIRST_S,
+    prepare_sessions,
+    sync_once,
+    write_landed,
+)
 from ..notes import held_count, sync_todos
 from ..notesjob import NotesState
+from ..notices import (
+    ERROR_NOTICE_EVERY_S,
+    RECORDING_NOTIFICATION,
+    Notice,
+    error_notice,
+    notes_status_detail,
+    recording_notice,
+    room_kept_notice,
+    summary_notice,
+)
 from ..procname import name_process
-from ..retention import prune_audio
 from ..session import paused_until, set_pause
 from ..state import clear_state, write_state
 from ..summarize import sessions_root
 from ..sync import remote as sync_remote
-from ..sync import session_dirs
-from ..sync import sync as sync_meetings
-from . import words
 from .bridge import EngineBridge
 from .rewrite import Rewriter
 from .tray import Tray
 
 log = logging.getLogger(__name__)
 
-RECORDING_NOTIFICATION = "recording"
-REPUBLISH_S = 20
-# How often finished meetings are pushed, when STENO_SYNC_REMOTE is set. The
-# first push waits a minute so it does not compete with start-up.
-SYNC_FIRST_S = 60
-SYNC_EVERY_S = 600
 TRAY_ENV = "STENO_TRAY"
-# Failures that mean a meeting did not turn into notes (or could not start).
-# With the window closed, which is the usual state, a toast is never seen.
-ERROR_NOTICES = {
-    "summary": "No summary was written",
-    "transcribe": "Your side was not transcribed",
-    "capture": "Could not start recording",
-    "engine": "Steno hit an error",
-}
-ERROR_NOTICE_EVERY_S = 60
 
 
 class App(Adw.Application):
@@ -142,12 +138,9 @@ class App(Adw.Application):
         # Without this the app would exit the moment its last window closed,
         # taking the detector with it. The pipeline outlives every window.
         self.hold()
-        for _old, _new in migrate_legacy():
-            pass
-        prune_audio()
         # Meetings kept before the marker existed, or left half-marked
         # by a crash, get the marker their meta.json asks for.
-        mark_all(session_dirs(self.root))
+        prepare_sessions(self.root)
         self._install_actions()
         self.bridge = EngineBridge(
             on_event=self._on_event, root=self.root, **self.engine_kw
@@ -406,11 +399,9 @@ class App(Adw.Application):
                 self._notify_room_kept(event.session_dir)
             # The last meeting finishing is not news while a new one records.
             engine = self.engine
-            if engine is None or engine.current is None:
-                if event.state is NotesState.RUNNING:
-                    self._publish("finalizing", words.notes_running_text(event.phase))
-                elif event.state is NotesState.FAILED and event.error:
-                    self._publish("finalizing", event.error)
+            detail = notes_status_detail(event.state, event.phase, event.error)
+            if detail is not None and (engine is None or engine.current is None):
+                self._publish("finalizing", detail)
 
         elif isinstance(event, SummaryReady):
             # Derived here, not in the engine, and not in the window: the window
@@ -434,7 +425,7 @@ class App(Adw.Application):
             finally:
                 # The to-dos are in todos.json by now, and the page lists
                 # them.
-                GLib.idle_add(arrived, self._write_landed(event.session_dir))
+                GLib.idle_add(arrived, write_landed(event.session_dir))
 
         def arrived(problem: str) -> bool:
             if not event.requested:
@@ -447,18 +438,6 @@ class App(Adw.Application):
         worker = threading.Thread(target=work, name="steno-todos", daemon=True)
         self._todo_workers = [w for w in self._todo_workers if w.is_alive()] + [worker]
         worker.start()
-
-    def _write_landed(self, session_dir: Path) -> str:
-        """Put a summary that has just landed into its project, if it has
-        one. What to tell the person, if anything. Never raises: the
-        notification and the window must hear of the summary whatever
-        happened to the copy."""
-        try:
-            result = projectnotes.try_write(session_dir)
-        except Exception:
-            log.exception("project notes: %s", session_dir.name)
-            return "Project notes: not written, see the log"
-        return words.project_notes_problem(result)
 
     def _notes_problem(self, text: str) -> None:
         """Project notes left a page alone or could not write one: said in
@@ -477,26 +456,11 @@ class App(Adw.Application):
             w.is_alive() for w in self._sync_workers
         ):
             worker = threading.Thread(
-                target=self._sync_work, name="steno-sync", daemon=True
+                target=sync_once, name="steno-sync", daemon=True
             )
             self._sync_workers = [worker]
             worker.start()
         return GLib.SOURCE_CONTINUE
-
-    @staticmethod
-    def _sync_work() -> None:
-        try:
-            result = sync_meetings()
-        except Exception:
-            log.exception("sync")
-            return
-        log.log(
-            logging.WARNING if result.status in ("error", "held") else logging.INFO,
-            "sync %s: pushed %s, pulled %s, trashed %s here and %s on the server, "
-            "conflicts %s, failed %s %s",
-            result.status, result.pushed, result.pulled, result.trashed_local,
-            result.trashed_remote, result.conflicts, result.failed, result.detail,
-        )
 
     def _republish(self) -> bool:
         """Re-assert what we are doing, and notice a pause that has lapsed."""
@@ -520,51 +484,19 @@ class App(Adw.Application):
     # ------------------------------------------------------------ notifications
 
     def _notify_recording(self, app: str, *, keep_at_end: bool = True) -> None:
-        """Say it out loud, every time, with the stop button attached.
-
-        Recording other people without their knowing is the one thing this tool
-        must never do quietly — and with the window closed, this notification is
-        the only signal the user gets at the moment it starts. A call steno
-        started by itself also offers Don't record, which deletes it; one that
-        is not kept yet (`STENO_CONSENT=ask`) offers Keep in place of Stop.
-        """
-        # "manual" is the engine's label for a start you asked for.
-        manual = app == "manual"
-        note = Gio.Notification.new("Recording" if keep_at_end else "Recording: keep it?")
-        if manual:
-            note.set_body("Recording started.")
-        elif keep_at_end:
-            note.set_body(f"{app} opened the microphone.")
-        else:
-            note.set_body(
-                f"{app} opened the microphone. The recording is deleted when "
-                "the call ends unless you keep it."
-            )
-        note.add_button("Stop" if keep_at_end else "Keep",
-                        "app.stop-record" if keep_at_end else "app.keep-record")
-        if not manual:
-            note.add_button("Don't record", "app.discard-record")
-        note.set_default_action("app.show")
+        """Say it out loud, every time, with the stop button attached
+        (`notices.recording_notice` says why and which buttons)."""
+        note = _notification(recording_notice(app, keep_at_end=keep_at_end))
         note.set_priority(Gio.NotificationPriority.NORMAL)
         self.send_notification(RECORDING_NOTIFICATION, note)
 
     def _notify_room_kept(self, session_dir: Path) -> None:
-        """A room recording waits for the user's word that everyone in it
-        agreed; with the window closed, this is how they hear it waits."""
-        note = Gio.Notification.new(words.ROOM_KEPT_TITLE)
-        note.set_body(words.ROOM_KEPT_BODY)
-        note.set_default_action_and_target(
-            "app.open-session", GLib.Variant("s", str(session_dir))
-        )
-        self.send_notification(f"room-{session_dir.name}", note)
+        notice = room_kept_notice(session_dir)
+        self.send_notification(notice.id, _notification(notice))
 
     def _notify_summary(self, session_dir: Path, title: str) -> None:
-        note = Gio.Notification.new(title or "Meeting summarized")
-        note.set_body(words.summary_ready_body(held_count(session_dir)))
-        note.set_default_action_and_target(
-            "app.open-session", GLib.Variant("s", str(session_dir))
-        )
-        self.send_notification(f"summary-{session_dir.name}", note)
+        notice = summary_notice(session_dir, title, held_count(session_dir))
+        self.send_notification(notice.id, _notification(notice))
 
     def _notify_error(self, event: EngineError) -> None:
         """A failure the person has to hear about, when nobody is looking.
@@ -573,19 +505,16 @@ class App(Adw.Application):
         never came is a file quietly left on disk, which is the failure this
         tool exists to prevent.
         """
-        title = ERROR_NOTICES.get(event.where)
+        notice = error_notice(event.where, event.message)
         window = self._window
-        if title is None or (window is not None and window.get_visible()):
+        if notice is None or (window is not None and window.get_visible()):
             return
         now = time.monotonic()
         last = self._error_noticed.get(event.where)
         if last is not None and now - last < ERROR_NOTICE_EVERY_S:
             return
         self._error_noticed[event.where] = now
-        note = Gio.Notification.new(title)
-        note.set_body(event.message)
-        note.set_default_action("app.show")
-        self.send_notification(f"error-{event.where}", note)
+        self.send_notification(notice.id, _notification(notice))
 
     def note_still_listening(self) -> None:
         """Once per run, explain that closing the window didn't stop anything."""
@@ -596,6 +525,21 @@ class App(Adw.Application):
         note.set_body("It keeps watching for meetings with the window closed.")
         note.set_default_action("app.show")
         self.send_notification("still-listening", note)
+
+
+def _notification(notice: Notice) -> Gio.Notification:
+    """A notice as GIO sends it, its buttons and click as `app.` actions."""
+    note = Gio.Notification.new(notice.title)
+    note.set_body(notice.body)
+    for label, action in notice.buttons:
+        note.add_button(label, f"app.{action}")
+    if notice.target:
+        note.set_default_action_and_target(
+            f"app.{notice.action}", GLib.Variant("s", notice.target)
+        )
+    else:
+        note.set_default_action(f"app.{notice.action}")
+    return note
 
 
 def run(root: Path | None = None, background: bool = False, **engine_kw) -> int:

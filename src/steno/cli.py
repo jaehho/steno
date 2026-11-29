@@ -180,6 +180,64 @@ def cmd_gui(args: argparse.Namespace) -> None:
     ))
 
 
+# Plain `steno listen`, until #46 step 2 lets it record.
+LISTEN_RECORDS_LATER = (
+    "steno listen records nothing yet: recording without the window "
+    "waits for #46 step 2, its notification with Stop and Don't record. "
+    "Use `steno listen --shadow` beside the window's listener, or "
+    "`steno gui --background` to record."
+)
+
+
+def cmd_listen(args: argparse.Namespace) -> None:
+    """The listener without the window (#46). `--shadow` records
+    nothing and logs what it would do, to run beside the window's
+    listener; `--compare` puts what each said side by side."""
+    if args.compare:
+        sys.exit(_compare_listeners())
+    if not args.shadow:
+        # A call recorded here would have no notification, no Stop or
+        # Don't record, and no name on the bus, so `steno toggle` and
+        # `steno show` would start the window's listener beside it and
+        # record it twice. Step 2 removes this refusal.
+        print(LISTEN_RECORDS_LATER, file=sys.stderr)
+        sys.exit(2)
+    load_dotenv(config_dir() / ".env")
+    log.configure(
+        filename=log.SHADOW_LOG_FILENAME if args.shadow else log.LOG_FILENAME
+    )
+    log.to_stderr()
+    if not args.shadow:
+        _preflight()
+    from . import listener  # noqa: PLC0415  # only listen needs the engine
+
+    allow = None if args.any_app else (_split_csv(args.allow) or DEFAULT_ALLOW)
+    sys.exit(listener.run(
+        shadow=args.shadow,
+        root=args.dir,
+        allow=allow,
+        deny=_split_csv(args.deny),
+        brief_path=args.brief,
+        summarize=not args.no_summary,
+        start_hold_s=args.start_hold,
+        end_grace_s=args.end_grace,
+    ))
+
+
+def _compare_listeners() -> int:
+    """Print each meeting in the shadow's trace as the window's
+    listener and the shadow recorded it. 1 when any of them differ."""
+    from . import shadow  # noqa: PLC0415  # only --compare reads the trace
+
+    meetings = shadow.compare(shadow.read_trace(shadow.trace_path()))
+    for line in shadow.report_lines(
+        meetings, trace=shadow.trace_path(), log=shadow.shadow_log_path(),
+        holder=shadow.lock_holder(shadow.lock_path()),
+    ):
+        print(line)
+    return int(any(m.verdict == shadow.DIFFER for m in meetings))
+
+
 def cmd_bar(args: argparse.Namespace) -> None:
     """Feed a waybar custom module: one JSON object per line, on change.
 
@@ -241,20 +299,64 @@ def cmd_quit(_args: argparse.Namespace) -> None:
 
 
 def cmd_autostart(args: argparse.Namespace) -> None:
+    """Start at login, on or off or shown; `--shadow` adds or removes
+    the shadow listener beside it (#46, step 1)."""
     from . import autostart  # noqa: PLC0415  # only the autostart subcommand needs it
 
     compositor = autostart.started_by_compositor()
+    shadow_line = autostart.started_by_compositor(autostart.SHADOW_MARK)
+    # Asked only when a shadow is involved: it runs git.
+    wants_tree = args.shadow or autostart.is_shadow_enabled()
+    tree = _test_build_tree() if wants_tree else ""
     if args.state == "on":
         autostart.enable()
+        if args.shadow:
+            autostart.enable_shadow(tree)
+            if tree:
+                print(f"the shadow runs this test build, {tree}, through "
+                      "STENO_SRC; once #46 step 1 is merged, turn it on "
+                      "again from the installed steno")
     elif args.state == "off":
-        autostart.disable()
-        if compositor is not None:
-            print(f"still started by {compositor}; remove that line to stop it")
+        if args.shadow:
+            autostart.disable_shadow()
+        else:
+            autostart.disable()
+            if compositor is not None:
+                print(f"still started by {compositor}; remove that line to "
+                      "stop it")
+        if shadow_line is not None:
+            print(f"the shadow listener is still started by {shadow_line}; "
+                  "remove that line to stop it")
     enabled = autostart.is_enabled()
+    shadow_on = autostart.is_shadow_enabled()
     print(f"start at login: {'on' if enabled else 'off'}")
-    if enabled and compositor is None and not autostart.session_reads_autostart():
-        print("this session may not run autostart entries; start "
-              f"`{autostart.listener_command()}` from its config")
+    if shadow_on or args.shadow:
+        print(f"shadow listener at login: {'on' if shadow_on else 'off'}")
+    unstarted = [
+        command for command, wanted in (
+            (autostart.listener_command(), enabled and compositor is None),
+            (autostart.shadow_command(tree),
+             shadow_on and shadow_line is None),
+        ) if wanted
+    ]
+    if unstarted and not autostart.session_reads_autostart():
+        commands = " and ".join(f"`{c}`" for c in unstarted)
+        print(f"this session may not run autostart entries; start {commands} "
+              "from its config")
+
+
+def _test_build_tree() -> str:
+    """The tree this steno runs from when it is a test build, "" for
+    the installed checkout on main. The launcher alone runs the
+    installed one, which has no `steno listen` before #46 step 1 is
+    merged, so a shadow started at login from a test build has to name
+    its tree."""
+    from . import livesrc  # noqa: PLC0415  # only autostart --shadow asks
+
+    source = livesrc.describe_running(
+        os.environ.get(livesrc.DEFAULT_ROOT_ENV, "")
+    )
+    return source.tree if source.is_test_build else ""
 
 
 def cmd_watch(args: argparse.Namespace) -> None:
@@ -1689,6 +1791,28 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
                        help="Path to brief.md (default: the one in your config dir)")
     p_gui.set_defaults(func=cmd_gui)
 
+    p_listen = sub.add_parser(
+        "listen",
+        help="The listener without the window, for now beside it (#46): "
+             "--shadow or --compare",
+    )
+    listen_mode = p_listen.add_mutually_exclusive_group()
+    listen_mode.add_argument(
+        "--shadow", action="store_true",
+        help="Record nothing: log what it would do, beside the window's "
+             "listener",
+    )
+    listen_mode.add_argument(
+        "--compare", action="store_true",
+        help="Show each meeting as the window's listener and the shadow "
+             "recorded it, and whether they agree",
+    )
+    _add_detection_flags(p_listen)
+    p_listen.add_argument("--brief", type=Path, default=argparse.SUPPRESS,
+                          help="Path to brief.md (default: the one in your "
+                               "config dir)")
+    p_listen.set_defaults(func=cmd_listen)
+
     p_bar = sub.add_parser("bar", help="Status line for waybar (JSON per change)")
     p_bar.add_argument("--interval", type=float, default=1.0,
                        help="Seconds between state checks (default 1)")
@@ -1712,6 +1836,11 @@ def main() -> None:  # noqa: PLR0915 - one argparse tree, every subcommand decla
     p_auto = sub.add_parser("autostart", help="Start listening at login (per user)")
     p_auto.add_argument("state", nargs="?", choices=("on", "off"),
                         help="Turn it on or off; no argument shows the setting")
+    p_auto.add_argument(
+        "--shadow", action="store_true",
+        help="Also start, or with off only stop, the shadow listener beside "
+             "the window's (#46)",
+    )
     p_auto.set_defaults(func=cmd_autostart)
 
     p_init = sub.add_parser("init", help="Create config dir and .env template")

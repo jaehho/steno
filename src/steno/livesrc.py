@@ -80,6 +80,14 @@ def describe(tree: Path, head: Head, default_root: str) -> Source:
     return Source(str(tree.resolve()), head.branch, head.sha, root)
 
 
+def describe_running(default_root: str) -> Source:
+    """The tree this process runs from, without logging or leasing it.
+    `default_root` is the installed checkout, as the launcher exports
+    it in `DEFAULT_ROOT_ENV`."""
+    tree = package_tree(__file__)
+    return describe(tree, git_head(tree), default_root)
+
+
 def lease_record(source: Source, *, pid: int, started_at: float) -> dict:
     """What the lease file holds: the source, whose it is, since when."""
     return {
@@ -130,8 +138,7 @@ def publish(*, pid: int, started_at: float, default_root: str) -> Source:
     For the app's startup only: a CLI run from another tree must not
     take the running app's lease.
     """
-    tree = package_tree(__file__)
-    source = describe(tree, git_head(tree), default_root)
+    source = describe_running(default_root)
     logging.getLogger("steno.src").info("%s", log_line(source))
     write_lease(lease_path(),
                 lease_record(source, pid=pid, started_at=started_at))

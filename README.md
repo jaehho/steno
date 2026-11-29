@@ -81,7 +81,9 @@ Day to day there is nothing to run. Open the window from rofi, or click the bar.
 ```
 steno                      the window (same as `steno gui`)
 steno gui --background     listen with no window (what autostart runs)
-steno autostart [on|off]   start listening at login, for this user
+steno listen --shadow      listen with no GTK at all; log what it would record, record nothing (#46)
+steno listen --compare     each meeting as the window's listener and the shadow saw it (#46)
+steno autostart [on|off]   start listening at login, for this user; --shadow: the shadow too
 steno show [NAME]          raise the window or open a meeting, starting it if needed
 steno toggle               start or stop recording (starts the listener if it is down)
 steno pause 45m            stop detecting for a while; --off to resume
@@ -628,6 +630,14 @@ An hour of meeting is roughly 200 MB of audio. Set
 keep the text; it is off by default, and it will never touch a session whose
 transcript or summary is missing.
 
+## The listener without the window (#46)
+
+The window is going away (#45), and the listener that replaces it runs first as a shadow beside today's: `steno listen --shadow` detects meetings with the same engine code and makes the same decisions, but records nothing, publishes nothing to the bar, sends no notification and leaves every meeting alone. It writes down what it would have done, in `~/.local/state/steno/shadow.log` (each microphone stream as it opens and closes, each recording it would start, keep or delete, each notice it would send) and in `shadow.jsonl` beside it, which also holds each change in what the window's listener says it is doing. One shadow runs at a time. Plain `steno listen`, the listener that records, refuses to start until step 2 gives it a notification with Stop and Don't record.
+
+`steno autostart on --shadow` starts it at login beside the window's listener (an entry in `~/.config/autostart`; on Hyprland, a `steno listen --shadow` line in the compositor's config instead, as for the window). `steno autostart off --shadow` stops only the shadow; `steno autostart off` stops both. Until this step is merged the installed steno has no `steno listen`, so run `steno autostart on --shadow` and `steno listen --compare` from the build under test (`STENO_SRC=<its tree> steno ...`): the entry, and the line it tells a Hyprland session to add, then carry `env STENO_SRC=<that tree>`. Once it is merged, turn it on again from the installed steno.
+
+After a meeting, `steno listen --compare` lists each meeting either listener recorded, with both recordings side by side: start, end, length, and kept or deleted. **agree** means the same app, a start and an end within 10 s of each other, and the same end. **partial** means a part could not be compared: a recording started by hand, a meeting that began before the shadow started or while the window's listener was not running, or one the window ended before the shadow, or (under `STENO_CONSENT=ask`) kept where the shadow would delete it. The shadow hears no buttons, and the trace cannot tell a press from a window that decided otherwise, so for those last two the reason names the button that would explain it (Stop, Don't record or Keep) and says the two disagree if you pressed nothing. Press nothing on the meeting you compare them on: then such a partial is a disagreement. **differ** is a disagreement, with the reason; `--compare` then exits 1. The shadow takes the same detection flags as `steno gui` (`--allow`, `--start-hold`, ...); give it the ones the window's listener runs with, if any. Each step of #46 waits until the one before it is confirmed, and this one is done when the two agree on a real meeting.
+
 ## Tuning detection
 
 If a meeting app isn't recognized, find out what it calls itself:
@@ -650,6 +660,10 @@ reconnect.
   markers above), `notes.py`, `projectnotes.py` (a meeting's pages in its
   project), `retention.py`, `playback.py`, `session.py` (the lifecycle that
   drives them). No GUI dependency, so `make test` runs headless.
+- **`listener.py`** — `steno listen`: the engine on its own asyncio loop with
+  no window, and its shadow mode (#46). `notices.py` is what either listener
+  tells the person; `shadow.py` is the shadow's trace and its comparison with
+  the window's listener (`--compare`).
 - **`gui/`** — GTK4. `app.py` is the long-running listener and owns the engine;
   `window.py` is a view it can live without. `bridge.py` is the only place the
   engine's asyncio loop and GTK's main loop meet; everything crossing back goes

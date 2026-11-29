@@ -5,6 +5,14 @@ machine start recording detected calls at its next login without anyone having
 asked. Now it is one per-user XDG autostart entry, written when the user flips
 "Start at login" and removed when they flip it back.
 
+While #46 step 1 lasts, a second entry can start the shadow listener
+(`steno listen --shadow`) beside the window's, to compare the two on real
+meetings. It is opt-in (`steno autostart on --shadow`), and turning start at
+login off removes it with the other: a shadow beside no window has nothing to
+compare. Turned on from a test build, the entry runs that build's tree
+through the launcher's `STENO_SRC`: the installed checkout has no
+`steno listen` until #46 step 1 is merged.
+
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
 from __future__ import annotations
@@ -15,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 FILENAME = "steno.desktop"
+SHADOW_FILENAME = "steno-shadow.desktop"
 SYSTEM_ENTRY = Path("/etc/xdg/autostart") / FILENAME
 
 # Desktops whose session manager reads ~/.config/autostart by itself.
@@ -26,14 +35,16 @@ READS_AUTOSTART = {
 # Compositor configs that start the listener themselves (`make hypr` writes one).
 COMPOSITOR_CONFIGS = ("hypr/hyprland.lua", "hypr/hyprland.conf", "sway/config", "niri/config.kdl")
 MARK = "steno gui --background"
+SHADOW_MARK = "steno listen --shadow"
 
 
 def _config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"))
 
 
-def started_by_compositor() -> Path | None:
-    """The compositor config that starts the listener, if one does.
+def started_by_compositor(mark: str = MARK) -> Path | None:
+    """The compositor config that starts the listener, if one does
+    (the shadow listener with `mark=SHADOW_MARK`).
 
     Read-only: that line is the user's own, so the toggle reports it and leaves
     removing it to them.
@@ -46,7 +57,8 @@ def started_by_compositor() -> Path | None:
             continue
         for line in text.splitlines():
             # Whole-line comments only: the mark itself contains Lua's `--`.
-            if MARK in line and not line.lstrip().startswith(("--", "#", "//")):
+            commented = line.lstrip().startswith(("--", "#", "//"))
+            if mark in line and not commented:
                 return path
     return None
 
@@ -55,7 +67,11 @@ def user_entry() -> Path:
     return _config_home() / "autostart" / FILENAME
 
 
-def listener_command() -> str:
+def shadow_entry() -> Path:
+    return _config_home() / "autostart" / SHADOW_FILENAME
+
+
+def _executable() -> str:
     """Absolute path if we can find one.
 
     A session's startup exec inherits the environment the session was started
@@ -65,8 +81,17 @@ def listener_command() -> str:
     found = next((p for p in stable if p.is_file()), None)
     # `which` last: under `uv run` it points into the project venv, the one path
     # that stops working the moment the checkout moves.
-    exe = str(found) if found else (shutil.which("steno") or "steno")
-    return f"{exe} gui --background"
+    return str(found) if found else (shutil.which("steno") or "steno")
+
+
+def listener_command() -> str:
+    return f"{_executable()} gui --background"
+
+
+def shadow_command(tree: str = "") -> str:
+    """The shadow's start line; with `tree`, that test build's."""
+    command = f"{_executable()} listen --shadow"
+    return f"env STENO_SRC={tree} {command}" if tree else command
 
 
 def entry_text(hidden: bool = False) -> str:
@@ -85,6 +110,21 @@ def entry_text(hidden: bool = False) -> str:
     if hidden:
         lines.append("Hidden=true")
     return "\n".join(lines) + "\n"
+
+
+def shadow_entry_text(tree: str = "") -> str:
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=Steno (shadow listener)",
+        "Comment=Logs what a listener without the window would record, "
+        "beside the window's; records nothing",
+        f"Exec={shadow_command(tree)}",
+        "Icon=dev.jaeho.Steno",
+        "Terminal=false",
+        "NoDisplay=true",
+        "X-GNOME-Autostart-enabled=true",
+    ]) + "\n"
 
 
 def _hidden(path: Path) -> bool:
@@ -106,13 +146,28 @@ def is_enabled() -> bool:
     return SYSTEM_ENTRY.is_file()
 
 
+def is_shadow_enabled() -> bool:
+    return (
+        started_by_compositor(SHADOW_MARK) is not None
+        or shadow_entry().is_file()
+    )
+
+
 def enable() -> None:
     path = user_entry()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(entry_text())
 
 
+def enable_shadow(tree: str = "") -> None:
+    """Start the shadow at login; with `tree`, that test build."""
+    path = shadow_entry()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(shadow_entry_text(tree))
+
+
 def disable() -> None:
+    """Start nothing at login: the listener, and the shadow beside it."""
     path = user_entry()
     if SYSTEM_ENTRY.is_file():
         # An older package installed one for everyone; only a user entry marked
@@ -121,6 +176,11 @@ def disable() -> None:
         path.write_text(entry_text(hidden=True))
     else:
         path.unlink(missing_ok=True)
+    disable_shadow()
+
+
+def disable_shadow() -> None:
+    shadow_entry().unlink(missing_ok=True)
 
 
 def session_reads_autostart() -> bool:
