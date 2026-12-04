@@ -174,9 +174,10 @@ def target_list(session_dir: Path, project: str | None = None) -> str | None:
     names = fetch_list_names()
     if names is None:
         log.warning(
-            "%s: asst did not answer for its lists; yours that reach it now "
-            "land in the inbox, not the %s list, and no later summary "
-            "moves them", session_dir.name, project,
+            "%s: asst did not answer for its lists; any of yours it takes "
+            "now go to its inbox, not the %s list, and no later summary "
+            "moves them; the rest stay unfiled or where they were",
+            session_dir.name, project,
         )
         return None
     if project in names:
