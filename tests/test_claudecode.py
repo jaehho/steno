@@ -57,21 +57,6 @@ class TestArgv(unittest.TestCase):
         self.assertEqual(_after(argv, "--tools"), "Read,Grep,Glob")
         self.assertEqual(_after(argv, "--allowedTools"), f"Read(/{root.resolve()}/**)")
 
-    def test_meeting_notes_are_denied_where_named_and_where_linked(self):
-        root = Path(tempfile.mkdtemp()).resolve()
-        (root / "lab" / "notes" / "meetings").mkdir(parents=True)
-        (root / "ergo" / "docs" / "meetings").mkdir(parents=True)
-        (root / "ergo" / "notes").symlink_to("docs")
-        (root / "thesis").mkdir()
-        argv = _argv(read_root=root)
-        denied = argv[argv.index("--disallowedTools") + 1:]
-        denied = denied[: next((i for i, a in enumerate(denied) if a.startswith("--")),
-                               len(denied))]
-        self.assertIn(f"Read(/{root}/lab/notes/meetings/**)", denied)
-        self.assertIn(f"Read(/{root}/ergo/notes/meetings/**)", denied)
-        self.assertIn(f"Read(/{root}/ergo/docs/meetings/**)", denied)
-        self.assertFalse(any("thesis" in rule for rule in denied))
-
     def test_effort_goes_with_the_call_and_none_sends_nothing(self):
         self.assertEqual(_after(_argv(), "--effort"), "high")
         self.assertNotIn("--effort", _argv(effort=""))

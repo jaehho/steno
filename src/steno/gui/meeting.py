@@ -24,7 +24,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from .. import asstlink, citations, projectnotes, retention
+from .. import asstlink, citations, retention
 from .. import erase as erasing
 from ..cost import SUMMARY_GUESS, format_usd, prerecorded_cost
 from ..events import NotesStatus
@@ -53,7 +53,6 @@ from ..notes import (
     settle_owner,
 )
 from ..notesjob import NotesState
-from ..notices import project_notes_problem
 from ..playback import (
     audio_duration,
     display_offset,
@@ -81,7 +80,6 @@ from ..summarize import (
 from ..sync import remote as sync_remote
 from . import words
 from .player import Player
-from .rewrite import QUIT_WAIT_S, Rewriter
 from .sidebar import Session
 from .summary import CiteBar, CitedBox, CiteSource, SummaryView, make_citable
 from .todoedit import RowMenus, ask_list, ask_text, whose_offered
@@ -133,12 +131,8 @@ class MeetingPage(Gtk.Box):
         on_rename: Callable[[str, Callable[[str], None]], None] | None = None,
         is_recording: Callable[[], bool] | None = None,
         recording_dir: Callable[[], Path | None] | None = None,
-        rewriter: Rewriter | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        # What keeps the meeting's pages in its project current; None
-        # keeps nothing.
-        self._rewriter = rewriter
         self._on_ask = on_ask
         self._on_summarize = on_summarize
         # Asks for a new title, starting from a text, and hands it back.
@@ -201,9 +195,6 @@ class MeetingPage(Gtk.Box):
         # Each to-do's row and its box, by key, in the order they are shown.
         self._todo_rows: dict[str, tuple[Gtk.Widget, Gtk.Widget]] = {}
         self.add_todo_button: Gtk.Button | None = None
-        # Which to-dos are ticked, as last shown: a pull that finds
-        # another state changed something the project's copy shows.
-        self._ticks: dict[str, bool] = {}
         self._started_at = 0.0
         self.player = Player(on_tick=self._on_tick)
 
@@ -235,7 +226,6 @@ class MeetingPage(Gtk.Box):
             ("save", self._save_meeting),
             ("rename", self._rename),
             ("project", self._set_project),
-            ("show-notes", self._show_notes),
             ("summarize", self._confirm_summarize),
             ("realign", self._confirm_realign),
             ("merge", self._confirm_merge),
@@ -376,7 +366,7 @@ class MeetingPage(Gtk.Box):
         self.todo_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         todos = section("To do", self.todo_box, beside=self.todo_count)
 
-        self.notes = NotesBox(on_saved=self._changed)
+        self.notes = NotesBox()
         notes = section("Your notes", self.notes)
         notes.set_vexpand(True)
 
@@ -570,10 +560,8 @@ class MeetingPage(Gtk.Box):
         self.current = s
 
         todos = ensure_todos(s.dir)
-        # Saves the notes of the meeting left, which the next line writes up.
+        # Saves the notes of the meeting left.
         self.notes.bind(s.dir)
-        if left is not None and left.dir != s.dir and self._rewriter:
-            self._rewriter.leave(left.dir)
         self.ask.clear()
         self._load_transcript(s)
         self._show_summary(s, todos)
@@ -843,12 +831,9 @@ class MeetingPage(Gtk.Box):
 
     def leave(self) -> None:
         """The page is put away for another (the recording, or none): what
-        was typed is saved, and the meeting's project notes are written now
-        rather than in a minute."""
+        was typed is saved."""
         self.stop_pull()
         self.notes.flush()
-        if self.current is not None and self._rewriter is not None:
-            self._rewriter.leave(self.current.dir)
 
     def close_meeting(self) -> None:
         """No meeting is open any more. The page is out of sight, and its
@@ -921,8 +906,6 @@ class MeetingPage(Gtk.Box):
         # A slow pull must not paint the meeting the user has already left.
         if self.current is None or self.current.dir != s.dir:
             return GLib.SOURCE_REMOVE
-        if _ticks(todos) != self._ticks:  # a tick made on the phone
-            self._changed(s.dir)
         self._load_todos(s, todos)
         self._on_session_changed(s)
         return GLib.SOURCE_REMOVE
@@ -930,12 +913,6 @@ class MeetingPage(Gtk.Box):
     def reload(self) -> None:
         if self.current is not None:
             self.load(self.current)
-
-    def _changed(self, session_dir: Path) -> None:
-        """A to-do, a note or the transcript changed: the meeting's pages
-        in its project follow, a minute after the last change."""
-        if self._rewriter is not None:
-            self._rewriter.changed(session_dir)
 
     def _load_todos(self, s: Session, todos: list[Todo]) -> None:
         """Draw the list again. Focus in it stays on the same row: left to
@@ -970,7 +947,6 @@ class MeetingPage(Gtk.Box):
         self._todo_labels = []
         self._todo_rows = {}
         self.add_todo_button = None
-        self._ticks = _ticks(todos)
         # Said in a room and not yet sorted: nobody's until the user says.
         unsorted = [t for t in todos if t.held and t.open]
         sorted_ = [t for t in todos if not (t.held and t.open)]
@@ -1201,8 +1177,6 @@ class MeetingPage(Gtk.Box):
             self.todo_count.set_text(words.todo_count(
                 sum(t.open and t.owner != "them" and not t.held for t in now)
             ))
-            self._ticks = _ticks(now)
-            self._changed(s.dir)
             self._on_session_changed(s)
 
         check.connect("toggled", toggled)
@@ -1251,9 +1225,8 @@ class MeetingPage(Gtk.Box):
 
     def _todos_changed(self, s: Session) -> None:
         """A to-do was edited, added or removed here: draw the list again,
-        and tell the project's pages and the sidebar's count."""
+        and tell the sidebar's count."""
         self._refresh_todos(s)
-        self._changed(s.dir)
         self._on_session_changed(s)
 
     def _refresh_todos(self, s: Session) -> bool:
@@ -1711,15 +1684,13 @@ class MeetingPage(Gtk.Box):
 
     def _save_title(self, s: Session, text: str) -> None:
         """Give the meeting the title typed. Nothing typed keeps the old
-        one; a page in a project takes its file name from the title."""
+        one."""
         title = " ".join(text.split())
         if not title or title == s.title:
             return
         save_title(s.dir, title)
         s.title = title
         self._on_session_changed(s)
-        if self._rewriter is not None and projectnotes.read_record(s.dir):
-            self._rewriter.write(s.dir)
 
     def _set_project(self) -> None:
         s = self.current
@@ -1766,37 +1737,9 @@ class MeetingPage(Gtk.Box):
             if moved:
                 base = f"{base} · {moved} task(s) → {where}"
             self._toast(base)
-            # Into the new project's notes and out of the old one's; the
-            # menu hears of it when that is done.
-            if self._rewriter is not None:
-                self._rewriter.write(
-                    s.dir, then=lambda _r: self._on_session_changed(s)
-                )
 
         dialog.connect("response", on_response)
         dialog.present(self)
-
-    def _show_notes(self) -> None:
-        """Open the folder in the project that holds this meeting's pages."""
-        s = self.current
-        folder = None if s is None else projectnotes.notes_folder(s.dir)
-        if folder is None:
-            self._toast("This meeting is not in a project's notes")
-            return
-        self._open_folder(folder)
-
-    def _open_folder(self, folder: Path) -> None:
-        """Hand a folder to whatever the desktop opens folders with."""
-        root = self.get_root()
-
-        def opened(launcher: Gtk.FileLauncher, result: Gio.AsyncResult) -> None:
-            try:
-                launcher.launch_finish(result)
-            except GLib.Error as err:
-                self._toast(f"Could not open {folder.name}: {err.message}")
-
-        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(str(folder)))
-        launcher.launch(root if isinstance(root, Gtk.Window) else None, None, opened)
 
     def _dialog(self, heading: str, body: str, confirm: str, on_confirm,
                 destructive: bool = True) -> None:
@@ -1915,14 +1858,7 @@ class MeetingPage(Gtk.Box):
         )
 
     def _merge(self, s: Session, earlier: Path) -> None:
-        """Join `s` into the meeting before it, then show that one.
-
-        The later folder's project pages go first, the way a delete does:
-        a half that is gone from the archive must not stay in the project.
-        """
-        gone = self._take_out_of_project(s)
-        if gone is None:
-            return
+        """Join `s` into the meeting before it, then show that one."""
         self.stop_playback()
         self.notes.bind(None)
         try:
@@ -1931,8 +1867,6 @@ class MeetingPage(Gtk.Box):
             self._toast(str(e))
             return
         self._on_deleted(s.dir)
-        if self._rewriter is not None:
-            self._rewriter.changed(earlier)
         kept = Session(earlier)
         self.load(kept)
         self._on_session_changed(kept)
@@ -1956,56 +1890,13 @@ class MeetingPage(Gtk.Box):
             lambda: self._delete(s),
         )
 
-    def _take_out_of_project(self, s: Session) -> projectnotes.Result | None:
-        """Remove the meeting's pages from its project before the meeting
-        goes: the record of where they are goes with it. Says so in a
-        toast if some stayed.
-
-        None when they could not be removed (a folder that cannot be
-        written): the meeting is then not deleted, since the summary and
-        the transcript would stay in the project with nothing left to
-        say they are there. The dialog tells the person.
-        """
-        if self._rewriter is not None:
-            self._rewriter.forget(s.dir)
-            # A rewrite that has begun finishes first, or it could put the
-            # pages back after they were taken out.
-            self._rewriter.wait(QUIT_WAIT_S)
-        gone = projectnotes.try_remove(s.dir)
-        if gone.error:
-            if self._rewriter is not None:
-                self._rewriter.changed(s.dir)  # the copy stays current
-            self._copy_stays(s, gone)
-            return None
-        if problem := project_notes_problem(gone):
-            self._toast(problem)
-        return gone
-
-    def _copy_stays(self, s: Session, gone: projectnotes.Result) -> None:
-        dialog = Adw.AlertDialog(
-            heading="Could not take it out of the project's notes",
-            body=f"{gone.error}\n\n“{s.title or s.dir.name}” was not deleted: "
-            f"its summary would stay in {gone.project}/notes/"
-            "meetings with nothing here to remove them. Make that folder "
-            "writable and delete it again.",
-        )
-        dialog.add_response("close", "Close")
-        dialog.present(self)
-
     def _delete(self, s: Session) -> None:
-        # Before anything is let go: a meeting that stays keeps its notes
-        # box, its audio and its tasks.
-        gone = self._take_out_of_project(s)
-        if gone is None:
-            return
         self.stop_pull()
         self.stop_playback()
         self.notes.bind(None)
         forget_asst(s.dir)
         outcome, where = delete_session(s.dir)
         if outcome == "failed":
-            if gone.altered and self._rewriter is not None:
-                self._rewriter.write(s.dir)  # it is still here
             self._dialog(
                 "Could not move it to the trash",
                 f"{s.dir} is still there. This usually means the trash is on a "
@@ -2019,16 +1910,11 @@ class MeetingPage(Gtk.Box):
         self._toast(f"Moved to trash: {where.name if where else s.dir.name}")
 
     def _delete_permanently(self, s: Session) -> None:
-        gone = self._take_out_of_project(s)
-        if gone is None:
-            return
         forget_asst(s.dir)
         outcome, _ = delete_session(s.dir, permanent=True)
         if outcome == "deleted":
             self.current = None
             self._on_deleted(s.dir)
-        elif gone.altered and self._rewriter is not None:
-            self._rewriter.write(s.dir)
 
     # ------------------------------------------------------------- erase
 
@@ -2068,17 +1954,12 @@ class MeetingPage(Gtk.Box):
         """Let the meeting go here at once, for good, as a delete does,
         then remove its other copies on a worker: they take the network,
         and the backups can take an hour."""
-        gone = self._take_out_of_project(s)
-        if gone is None:
-            return
         self.stop_pull()
         self.stop_playback()
         self.notes.bind(None)
         forget_asst(s.dir)
         outcome, _ = delete_session(s.dir, permanent=True)
         if outcome != "deleted":
-            if gone.altered and self._rewriter is not None:
-                self._rewriter.write(s.dir)  # it is still here
             self._toast(f"Could not erase it: {s.dir} is still there")
             return
         self.current = None
@@ -2095,7 +1976,7 @@ class MeetingPage(Gtk.Box):
             erased = erasing.erase_everywhere(
                 session_dir.name, sessions=session_dir.parent,
                 trash=retention.trash_dir(), target_root=sync_remote(),
-                projects=projects_root(), vault=projectnotes.vault_root(),
+                projects=projects_root(), vault=erasing.vault_root(),
                 restic_env=restic_env,
             )
             GLib.idle_add(self._erased, erased, session_dir, title,
@@ -2203,17 +2084,11 @@ class MeetingPage(Gtk.Box):
             self._toast(f"Re-timing failed: {error}")
             return
         self._toast(f"Re-timed {lines} lines")
-        self._changed(session_dir)
         if self.current is not None and self.current.dir == session_dir:
             self.reload()
 
     def flush_notes(self) -> None:
         self.notes.flush()
-
-
-def _ticks(todos: list[Todo]) -> dict[str, bool]:
-    """Which to-dos are done, by key."""
-    return {t.key: t.done for t in todos}
 
 
 def _transcript_row(

@@ -102,9 +102,6 @@ steno erase NAME           remove a deleted meeting from every copy, its server'
 steno archive NAME...      put meetings away: kept whole, left out of every --all,
                            their open to-dos closed
 steno unarchive NAME...    bring them back, to-dos reopened
-steno project-notes [NAME]  copy a meeting into its project's notes/meetings
-steno project-notes --all   ... every meeting filed under a project (--dry-run first)
-steno project-notes --remove NAME...  take a meeting's pages out again
 steno todos                what you owe, across every meeting not put away
 steno todos --all          ... and the ones you ticked
 steno review [NAME]        a meeting's open to-dos; --mine N... files them,
@@ -317,8 +314,7 @@ does a removal cut short (the process killed, a Ctrl-C): a closed row that
 still names its task is what is left to take out, and **Delete** takes
 that task out too. Quitting the window waits for a removal in progress. A
 to-do that never reached asst is closed here alone, so a meeting needs no
-asst to be put away. Archiving does not rewrite the pages the meeting has
-in a project (below).
+asst to be put away.
 
 **Retrying asst.** Unarchive reopens what archiving closed and files it;
 it never takes a task out of asst, so it does not retry a removal asst
@@ -335,9 +331,6 @@ to-dos, and their tasks in asst: nothing closes them on its own, since
 that takes tasks out of asst. Its page says "Some are still open".
 `steno archive NAME` closes them (it says "already archived" first), as
 does Unarchive and then Archive in the window.
-
-A meeting about one of your projects is also kept in that project, as
-pages of its own; see Project notes, below.
 
 The layout follows the window. A past meeting's transcript has its own panel, so
 an item you click stays in view with the line it came from. On a wide window it
@@ -356,166 +349,15 @@ clears · `Up`/`Down` in the search box next or previous meeting with a match ·
 `Ctrl+` `+`/`-`/`0` transcript size · `Ctrl+W` close (keeps listening) · `Ctrl+Q`
 quit (asks first, then stops listening) · `Ctrl+?` all of these
 
-## Project notes
+## Where meetings are kept
 
-A meeting that is about one of your projects is kept in it too, so that
-whoever opens the project, you or an agent working in it, finds the meetings
-it had. There is nothing to turn on: once a meeting has a project, Steno
-writes this inside it.
+Each meeting is kept whole in one place, its own folder in `~/.local/share/steno/sessions/` (summary, to-dos, your notes, transcript, audio), which a sync server mirrors if you set one (below). Steno copies no part of it into a project or a notes vault. The project a meeting is about is the one the summary picked from `~/projects` (or `STENO_PROJECTS_DIR`), and **Set project...** in the ⋯ menu changes it. It is a field in the meeting's `meta.json`, `"project": "lab"`, which picks the asst list its to-dos go to and the folder the summary may read (below); nothing is written into the project. `steno export NAME` prints a meeting as markdown, transcript included.
 
-```
-<project>/notes/meetings/
-    README.md                          the meetings, newest first
-    2026-10-06-1612-rcnn-toolbox.md    summary, to-dos, your notes
-    .gitignore                         `*`, made with the folder
-```
-
-The transcript is not there. It is other people's speech word for word, and a
-project gets pushed, synced and read by agents, so it stays in Steno (#43):
-`steno export NAME` prints a meeting with it, and each page says so. A
-transcript page an earlier Steno wrote beside a summary is taken away the next
-time its meeting is written: `steno project-notes --all` does that now, and
-`steno project-notes NAME` does it for an archived meeting, which `--all`
-leaves out.
-
-The project is the one the summary picked from `~/projects` (or
-`STENO_PROJECTS_DIR`); **Set project...** in the ⋯ menu changes it, and
-**Rename...** there edits the title in place, which also renames the pages; a
-name you gave stays when the meeting is summarized again. Each page
-opens with a front matter block (title, date, time, length, project, the
-session it came from) and a line saying Steno generated it. The summary page
-is what `steno export` makes without the words: the summary with its
-citations written as `[03:21, 07:40]`, your to-dos as a checklist in the
-state they are in now, your notes, and a line saying where the transcript is
-(`steno show` and `steno export` with the session's name). A
-to-do closed because the meeting was put away is not on the checklist as an
-empty box: it follows it under *Closed when the meeting was put away*, as it
-does in `steno export`. `README.md` is the index, a
-line per meeting (date, title, length, open to-dos) under a note on what the
-folder is, for an agent that lands in it.
-
-**When.** A page is written when the summary lands, when you set the project
-(the old project's pages are taken out), and a minute after the last change
-to a meeting that is already there: a tick, a saved note, a tick made on your
-phone, a re-timing. The wait is so that typing a note does not rewrite a file
-every few seconds; opening another meeting, or quitting, writes what is
-waiting at once. A tick or an edit never puts a meeting into a project that
-was not there already. `steno summarize` and `steno realign` do the same
-from a terminal. A meeting you delete is taken out of its project first;
-one you archive stays there. If the pages cannot be taken out (the folder is
-not writable, say), the meeting is not deleted, because the summary would
-stay behind with nothing to say where it is: the window shows why, `steno
-delete` prints it and exits 1, and deleting again after the fix goes through.
-**Show in project notes** in the ⋯ menu opens the folder, for a meeting that
-has pages in one.
-
-**What it keeps to.**
-
-- It stays in the project, with one exception (the vault, below). The project
-  has to be a plain directory directly
-  under the projects directory, and Steno never makes one; it makes
-  `notes/meetings/` (and `notes/`, if there is none). A `notes` or `meetings`
-  that is a link leading out of the project is refused, not followed.
-- It touches only its own files. A file in that folder without the
-  generated-by line is yours: it is never overwritten or removed, only named
-  (in the toast, in the command's output, in the log). Delete that line from a
-  page to take it over; Steno leaves it alone from then on. A page that keeps
-  the line is Steno's and is rewritten when the meeting changes, so edit
-  nothing there, and an edit that comes back from another device is lost the
-  same way.
-- It writes only what changed. A page is compared byte for byte and written
-  when it differs, whole: to a hidden temporary file in the same folder, then
-  renamed over the old one. Writing the same meeting twice leaves every
-  modification time alone, and nobody reads half a page.
-- It runs no git, and sends nothing anywhere: no network, no model. The pages
-  are made from files Steno already has.
-
-**Git.** The summaries are drawn from other people's speech, and project
-repositories get pushed. So the folder is made with a `.gitignore` of `*`, which ignores the
-meetings and itself: git sees nothing in the folder, and `git status` stays
-clean. Steno stages and commits nothing. To keep the meetings in the
-repository, delete the `.gitignore`; Steno writes it once, with the folder,
-and does not write it back. (An earlier Steno also wrote `!.gitignore`
-there, which left the folder showing in `git status` as untracked, and a
-later one gave the transcripts as the reason. Either file is rewritten,
-once, the next time Steno writes in the folder; a `.gitignore` you have
-changed is left as it is.)
-
-If `notes/meetings` already holds files of yours when Steno first writes in
-it, a `*` would hide them from git too, and `git add` would refuse the next one
-you write there. So that folder gets no `.gitignore`: your files stay
-visible, and the summary pages and the index show up as new files for you to
-commit or ignore. (A `.gitignore` of `*.transcript.md` an earlier Steno left
-there goes with the folder when it empties.)
-
-**A synced folder.** The `.gitignore` is for git alone; a sync tool does not
-read it. If the project's `notes/` is synced (an Obsidian vault with a sync
-plugin, a Nextcloud or Syncthing folder), the summaries go with it to every
-device and server it syncs to, and a vault lists and searches them with the
-rest. The transcripts are not there to carry. Steno cannot tell, and does not look.
-To keep them out, use the sync tool's own ignore setting for
-`notes/meetings`, or turn project notes off. Steno does what it can to be a
-quiet neighbour in such a folder: a sync sees one new page per meeting, and
-an update only when a tick or a note really changes a page. A tool that
-uploads hidden files may see the temporary file come and go.
-
-**The vault.** The same pages are shown in an Obsidian vault at
-`~/Obsidian/<project>/meetings` (set `STENO_OBSIDIAN_DIR` for another
-vault). Where a symlink can make that path the folder the pages are already
-in, one is written once and the two are one folder — the way
-`~/Obsidian/lab` points at `lab/notes` and its `meetings` is the project's.
-A vault that has a real folder of its own at that path keeps it: the pages
-are written there as well, and a run names both destinations. A file or a
-link of yours in the way is left as it is and named, as everywhere else. A
-vault root that is not there is not one: nothing is made and nothing is
-said. The pages follow `STENO_PROJECT_NOTES` like the project copy; the
-`.gitignore` stays with the project, where git is.
-
-**The switch.** `STENO_PROJECT_NOTES=0` in `~/.config/steno/.env` turns all
-of it off: the window, `steno summarize` and `steno realign` write nothing,
-and `steno project-notes` refuses unless given `--force`. Unset or empty is
-on, and anything but a plain yes (`1`, `true`, `yes`, `on`) reads as off, so
-a typo fails towards writing nothing. It does not take back what is already
-written; `steno project-notes --remove` does, and works with the switch off.
-
-**Meetings from before.** They are not copied until you ask. `steno
-project-notes --all --dry-run` lists every file it would create, update or
-take away, and writes none; read it, then run `steno project-notes --all`:
+An agent working in a project learns where its meetings are from one line in that project's `AGENTS.md`:
 
 ```
-$ steno project-notes --all --dry-run
-20261012-100000  Weekly sync  [rcnn]
-  create  rcnn/notes/meetings/.gitignore
-  create  rcnn/notes/meetings/2026-10-12-1000-weekly-sync.md
-  create  rcnn/notes/meetings/README.md
-20261006-161200  RCNN Toolbox  [rcnn]
-  create  rcnn/notes/meetings/2026-10-06-1612-rcnn-toolbox.md
-dry run, nothing written: 2 meetings looked at, 0 already up to date; 4 to create
+- Meetings about lab are kept in steno, not in this repo or the vault: `grep -l '"project": "lab"' ~/.local/share/steno/sessions/*/meta.json` finds them, and `steno export <folder name>` prints one with its summary, to-dos, notes and transcript.
 ```
-
-`steno project-notes` alone does the newest meeting, `NAME` one, `--project P`
-only those filed under P. `--all` leaves the archived meetings out, as the other
-commands that go through everything do, and also takes pages away from a
-meeting that has since left its project. A file Steno would not touch is
-listed as `skip`, with why. `steno project-notes --remove NAME...` takes
-meetings' pages back out (also with `--dry-run`), and the folder with them if
-nothing else is in it. None of this needs the app running.
-
-**For an agent.** Steno never edits a project's own files, so no project
-needs a line about the folder. The pointer is global: one line in your own
-agent instructions (`~/.claude/CLAUDE.md`, for Claude Code) covers every
-project:
-
-```
-- Meetings steno recorded about a project are in its `notes/meetings/` (generated, read-only; start at `README.md` there).
-```
-
-The line is true of a project on the machine that recorded its meetings; a
-clone elsewhere has none, since they were never committed. An agent that
-reads the pages sends what it reads to its own provider; that is what they
-are for. The model that writes a summary is not shown them (see What it
-records, below), so a summary is not written from another meeting's pages,
-nor sends them on.
 
 ## The bar
 
@@ -577,24 +419,10 @@ summary and for questions you ask. Emails, phone numbers and the like are
 scrubbed from the transcript on the way out. When a meeting is about one of the
 projects in `~/projects` (`STENO_PROJECTS_DIR`), the summary may read that
 directory, read-only, to get names and files right; so whatever it reads is
-sent too. It can read nothing outside that directory, and nothing in a
-project's `notes/meetings`, where Steno keeps its copies of earlier
-meetings (the folder it leads to, if `notes` or `meetings` is a link to
-another folder in the project). Nothing is uploaded or shared on the tool's
-own initiative.
+sent too. It can read nothing outside that directory. Nothing is uploaded
+or shared on the tool's own initiative.
 
 Every Deepgram request sends `mip_opt_out=true`, so Deepgram keeps the audio and transcript only while it processes them instead of keeping them to train its models (its default). It also sends `redact_usage=true`: Deepgram's usage log keeps each request's address for 90 days whatever the opt-out, and the keyterms in it are the names from your brief, so the log stores `[REDACTED]` in their place. `STENO_DEEPGRAM_HOST=api.eu.deepgram.com` in `~/.config/steno/.env` keeps the processing in the EU as well.
-
-Project notes (above) add local files and nothing else: no upload, no
-network, no model call, no git. The transcript is not among them; it stays
-in Steno. The summary is, without the scrubbing above (that is for what is
-sent to the model host, not for what is kept or exported). Whatever reads
-that folder reads it: an editor, a backup, a sync client, an agent you run in
-the project, which sends what it reads to its own provider. Steno keeps the
-summaries out of git with a `.gitignore` in a folder it made; it cannot keep
-them out of a sync (an Obsidian vault, say), which carries them to every
-device it syncs to.
-`STENO_PROJECT_NOTES=0` turns the copies off.
 
 It records other people automatically. That is a deliberate choice, and getting
 their consent is yours to handle — a notification with a Stop button appears
@@ -625,9 +453,9 @@ keeps the old transcript beside the new one. Newer recordings need none of this.
 
 A file changed on one side is copied to the other. A file changed on both sides takes the server's version, and yours is kept beside it as `summary.md.conflict-<host>-<time>` on this device only, listed by `steno status`; delete it when you have settled which to keep. A file missing on one side is restored from the other, never deleted. Audio is written once: audio you record goes up, audio from another device comes down for meetings in the last `STENO_SYNC_AUDIO_DAYS` days (30; 0 is text only), and `steno fetch NAME` downloads one meeting's audio whatever its age. Audio trimmed here (`STENO_KEEP_AUDIO_DAYS`, or deleting a meeting's audio) stays on the server and is not downloaded again.
 
-Deleting a meeting here moves the server's copy to `.trash/` beside the sessions, and a meeting moved there from another device goes to this device's trash; nothing is removed outright. A round that would trash more than a few meetings at once, or that finds the server folder empty, is held back until you run `steno sync --allow-deletes`. A meeting being recorded, written to in the last five minutes, or a room kept on this laptop until you say everyone agreed, is left alone both ways, `meta.json` goes up last so a reader can take its presence to mean the meeting is complete, and a server meeting without it is not downloaded yet. Whoever can read that folder can read your meetings; the project-notes warning about synced folders applies to it too. A meeting that arrives from another device has no project-notes pages here until you run `steno project-notes` for it. (Decisions: issues #37 and #39.)
+Deleting a meeting here moves the server's copy to `.trash/` beside the sessions, and a meeting moved there from another device goes to this device's trash; nothing is removed outright. A round that would trash more than a few meetings at once, or that finds the server folder empty, is held back until you run `steno sync --allow-deletes`. A meeting being recorded, written to in the last five minutes, or a room kept on this laptop until you say everyone agreed, is left alone both ways, `meta.json` goes up last so a reader can take its presence to mean the meeting is complete, and a server meeting without it is not downloaded yet. Whoever can read that folder can read your meetings, and so can every device it syncs to. (Decisions: issues #37 and #39.)
 
-**Erasing.** Deleting keeps a way back on purpose. When someone who was recorded says no, or takes back a yes, choose **Erase everywhere…** in the meeting's menu (or delete it and run `steno erase NAME`). It removes the meeting for good from this device and its trash, from its project's notes, from the server's folder and `.trash/`, and from the server's own trash bin: a Nextcloud keeps every file removed over WebDAV there, with its old versions, and by default empties the bin only when space runs short, so steno removes the meeting's folders and project pages from it through Nextcloud's trash bin address, logged in as the rclone remote is. With the backups chosen (`--restic`), every restic snapshot is rewritten without the meeting and its project pages and the repository is pruned with `--max-unused 0`, because a default prune leaves a meeting's transcript behind in a partly used pack; that repacks every partly used pack, which on a large repository can move gigabytes, so run `steno erase NAME --dry-run --restic` first to see restic's own figure. restic's settings come from the shell, else from the systemd user unit that runs your backups (`STENO_RESTIC_UNIT`, `restic-backup.service` by default). Copies steno cannot see stay where they are: another device's replica until its next sync, a page synced by another tool (an Obsidian vault's sync) until that tool deletes it and you erase again, an export, older versions of the project's `meetings/README.md` index, which lists the title, and whatever Deepgram or the model host kept.
+**Erasing.** Deleting keeps a way back on purpose. When someone who was recorded says no, or takes back a yes, choose **Erase everywhere…** in the meeting's menu (or delete it and run `steno erase NAME`). It removes the meeting for good from this device and its trash, from the server's folder and `.trash/`, and from the server's own trash bin: a Nextcloud keeps every file removed over WebDAV there, with its old versions, and by default empties the bin only when space runs short, so steno removes the meeting's folders from it through Nextcloud's trash bin address, logged in as the rclone remote is. Until #47 steno also copied each summary into its project's `notes/meetings/` and the Obsidian vault, and a vault sync uploaded those pages, so erase takes a page of the meeting out of the trash bin too. With the backups chosen (`--restic`), every restic snapshot is rewritten without the meeting and those pages and the repository is pruned with `--max-unused 0`, because a default prune leaves a meeting's transcript behind in a partly used pack; that repacks every partly used pack, which on a large repository can move gigabytes, so run `steno erase NAME --dry-run --restic` first to see restic's own figure. restic's settings come from the shell, else from the systemd user unit that runs your backups (`STENO_RESTIC_UNIT`, `restic-backup.service` by default). Copies steno cannot see stay where they are: another device's replica until its next sync, an export, older versions of a project's `meetings/README.md` index from before #47, which listed the title, and whatever Deepgram or the model host kept.
 
 An hour of meeting is roughly 200 MB of audio. Set
 `STENO_KEEP_AUDIO_DAYS=30` in your `.env` to drop the WAVs after a month and
@@ -661,8 +489,7 @@ reconnect.
 
 - **engine** — `detect.py` (who's holding the mic), `audio.py`, `transcribe.py`
   (Deepgram, streaming and batch), `summarize.py`, `citations.py` (the
-  markers above), `notes.py`, `projectnotes.py` (a meeting's pages in its
-  project), `retention.py`, `playback.py`, `session.py` (the lifecycle that
+  markers above), `notes.py`, `retention.py`, `playback.py`, `session.py` (the lifecycle that
   drives them). No GUI dependency, so `make test` runs headless.
 - **`listener.py`** — `steno listen`: the engine on its own asyncio loop with
   no window, and its shadow mode (#46). `notices.py` is what either listener
@@ -673,8 +500,7 @@ reconnect.
   engine's asyncio loop and GTK's main loop meet; everything crossing back goes
   through `GLib.idle_add`. `sidebar.py`, `meeting.py` and `live.py` are the three
   surfaces; `summary.py` is the summary's rows and the bar of places; `words.py`
-  is what they say, testable headlessly; `rewrite.py` waits for a pause
-  before it rewrites a meeting's project pages. `player.py` is GStreamer, for playback.
+  is what they say, testable headlessly. `player.py` is GStreamer, for playback.
 - **`events.py`** — what the engine says. The engine never touches a widget.
 - **`state.py` / `control.py`** — what the bar reads, and how a click reaches
   the running app (its own D-Bus actions; no socket, no pidfile).

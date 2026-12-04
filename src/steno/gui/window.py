@@ -123,7 +123,6 @@ class Window(Adw.ApplicationWindow):
             on_rename=self._edit_title,
             is_recording=self._is_recording,
             recording_dir=self._recording_dir,
-            rewriter=app.rewriter,
         )
         self.insert_action_group("meeting", self.meeting.actions)
 
@@ -511,7 +510,6 @@ class Window(Adw.ApplicationWindow):
         if isinstance(item, Session) and (
             key := (
                 item.archived,
-                item.has_notes,
                 previous_session(item.dir) is not None,
             )
         ) != self._menu_key:

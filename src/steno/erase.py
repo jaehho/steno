@@ -7,17 +7,22 @@ against losing a meeting by mistake. It has no answer for the opposite
 case: someone who was recorded says no, or takes back a yes, and the
 recording has to be gone from every copy.
 
-Erase is that answer, for a meeting already deleted (so its project
-pages and asst tasks went the usual way first). It finds every copy
-steno can reach, says what it found, and removes each one: its trash
-entries, the server's live and trashed copies, and what the server's
-own trash bin holds of it. A Nextcloud server keeps whatever WebDAV
-deletes (all `rclone purge` can send) in its trash bin, with the old
-versions of each file, and by default empties that bin only when space
-runs short; so erase removes the meeting's folders and project pages
-from that bin as well, through Nextcloud's trash bin endpoint. Asked to,
-it also takes the meeting and its project pages out of every restic
-snapshot and prunes until none of their data is left.
+Erase is that answer, for a meeting already deleted (so its asst tasks
+went the usual way first). It finds every copy steno can reach, says
+what it found, and removes each one: its trash entries, the server's
+live and trashed copies, and what the server's own trash bin holds of
+it. A Nextcloud server keeps whatever WebDAV deletes (all `rclone purge`
+can send) in its trash bin, with the old versions of each file, and by
+default empties that bin only when space runs short; so erase removes
+the meeting's folders from that bin as well, through Nextcloud's trash
+bin endpoint. Asked to, it also takes the meeting out of every restic
+snapshot and prunes until none of its data is left.
+
+Until #47, steno also wrote each meeting's summary into its project, as
+a page in `<project>/notes/meetings/` and in the Obsidian vault, which a
+vault sync carried to the same Nextcloud. Those pages are gone from the
+projects, but the backups and the trash bin still hold them, so erase
+looks for them there too.
 """
 from __future__ import annotations
 
@@ -38,13 +43,14 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 from . import sync
-from .projectnotes import session_of
 
 TRASH_STAMP = r"\d{8}-\d{6}"
 SESSION_FORMAT = "%Y%m%d-%H%M%S"
-# A project page is named for the minute its meeting began (projectnotes
-# `page_stem`), its title after that, and a transcript page beside it.
+# A project page was named for the minute its meeting began, its title
+# after that, and a transcript page beside it.
 PAGE_STAMP_FORMAT = "%Y-%m-%d-%H%M"
+# Where the vault that showed a project's pages was, `~/Obsidian` unset.
+VAULT_ENV = "STENO_OBSIDIAN_DIR"
 # Nextcloud names a deleted item `<name>.d<unix time of the delete>`.
 BIN_SUFFIX = r"\.d\d+"
 BIN_PAGE = re.compile(rf"\.md{BIN_SUFFIX}$")
@@ -87,6 +93,32 @@ class Copies:
 
 
 # ------------------------------------------------------------ names
+
+def vault_root() -> Path:
+    """The Obsidian vault whose `<project>/meetings` showed the pages."""
+    return Path(os.environ.get(VAULT_ENV) or Path.home() / "Obsidian")
+
+
+def page_session(text: str) -> str:
+    """The session a project page names in its front matter, "" if none.
+
+    steno wrote the value as a JSON string; a bare word is read too.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, colon, raw = line.partition(": ")
+        if colon and key.strip() == "session":
+            raw = raw.strip()
+            with contextlib.suppress(ValueError):
+                value = json.loads(raw)
+                return value if isinstance(value, str) else raw
+            return raw
+    return ""
+
 
 def page_stamp(name: str) -> str | None:
     """`2026-11-05-1000` for meeting `20261105-100000`: how its project
@@ -334,7 +366,7 @@ def page_of(item: str, name: str) -> bool:
         text = sync._rclone(["cat", item], *sync.LIST_FLAGS)
     except sync.SyncError:
         return False
-    return session_of(text) == name
+    return page_session(text) == name
 
 
 def in_server_bin(bin_root: str, name: str) -> list[str]:

@@ -20,7 +20,7 @@ gi.require_version("Gtk", "4.0")
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from .. import citations, projectnotes
+from .. import citations
 from ..cost import format_meter
 from ..merge import previous_session
 from ..notes import ensure_todos, load_todos, todo_counts
@@ -64,7 +64,6 @@ class Session:
         self.title = load_title(path)
         self.project = load_project(path)
         self.archived = is_archived(path)
-        self.has_notes = projectnotes.read_record(path) is not None
         try:
             self.start = datetime.strptime(path.name, "%Y%m%d-%H%M%S")
         except ValueError:
@@ -252,7 +251,6 @@ def row_menu(item: Item | None) -> Gio.Menu | None:
         return None
     return meeting_menu_model(
         archived=item.archived,
-        has_notes=item.has_notes,
         has_previous=previous_session(item.dir) is not None,
     )
 
@@ -627,12 +625,11 @@ class Sidebar(Gtk.Box):
         self.owed.set_label(words.owed_label(open_todos))
 
     def update_session(self, session: Session) -> None:
-        """The meeting page changed this session's title, project, to-dos,
-        archive flag or project notes in place."""
+        """The meeting page changed this session's title, project, to-dos
+        or archive flag in place."""
         was_archived = session.archived
         session.title = load_title(session.dir)
         session.archived = is_archived(session.dir)
-        session.has_notes = projectnotes.read_record(session.dir) is not None
         session.project = load_project(session.dir)
         session.open_todos, session.to_sort = todo_counts(session.dir)
         session._haystack = None  # search includes title and project

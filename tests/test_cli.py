@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
 import io
 import json
 import os
@@ -14,7 +13,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from steno import asstlink, cli, projectnotes
+from steno import asstlink, cli
 from steno.cli import _parse_duration, _replace_line, _split_csv
 from steno.notes import Todo, load_todos, save_todos, sync_todos
 from steno.realign import Plan
@@ -23,7 +22,6 @@ from steno.summarize import (
     is_archived,
     load_meta,
     set_archived,
-    update_meta,
 )
 from tests.fakeasst import FakeAsst
 
@@ -118,14 +116,12 @@ class TestMainDispatch(unittest.TestCase):
     def test_the_retired_commands_say_where_they_went(self):
         """One line and a failure, whatever follows the word: it used to
         fall through to the window's parser and complain about --allow."""
+        gone = f"{cli._NOTES_GONE}\n"
         for argv, said in (
-            (["publish"], "steno publish was renamed: "
-                          "use steno project-notes\n"),
-            (["publish", "--all"], "steno publish was renamed: "
-                                   "use steno project-notes\n"),
-            (["unpublish", "20260928-143000"],
-             "steno unpublish was renamed: "
-             "use steno project-notes --remove NAME\n"),
+            (["publish"], gone),
+            (["publish", "--all"], gone),
+            (["unpublish", "20260928-143000"], gone),
+            (["project-notes", "--remove", "20260928-143000"], gone),
         ):
             with self.subTest(argv=argv), \
                  mock.patch.object(sys, "argv", ["steno", *argv]), \
@@ -639,7 +635,7 @@ class TestBulkCommandsSkipArchived(ArchiveCase):
         self.assertNotIn(self.away.name, self.out)
 
     def test_the_seam_a_later_bulk_command_goes_through(self):
-        """`steno project-notes --all` takes its sessions from here too."""
+        """Every bulk command takes its sessions from here."""
         everything = [self.new, self.away, self.old]
         with redirect_stdout(io.StringIO()) as out:
             kept = cli._leave_out_archived(everything)
@@ -820,411 +816,3 @@ class TestNamedCommandsStillReachIt(ArchiveCase):
                 dir=self.root, all=False
             ))
         self.assertIn("[ ] Send the report", self.out)
-
-
-def _tree(root: Path) -> dict[str, tuple]:
-    """Every path under `root` with its bytes and time, to see that a run
-    wrote nothing."""
-    return {
-        str(p.relative_to(root)):
-            (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else ()
-        for p in sorted(root.rglob("*"))
-    }
-
-
-class ProjectNotesCase(unittest.TestCase):
-    """Meetings in a tmp sessions dir and projects dir; the projects
-    root is the tmp one, never ~/projects."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name)
-        self.root = base / "sessions"
-        self.root.mkdir()
-        self.projects = base / "projects"
-        for name in ("demo", "other"):
-            (self.projects / name).mkdir(parents=True)
-        env = mock.patch.dict(
-            os.environ, {"STENO_PROJECTS_DIR": str(self.projects)}
-        )
-        env.start()
-        self.addCleanup(env.stop)
-        os.environ.pop(projectnotes.SWITCH_ENV, None)
-
-        self.old = _meeting(self.root, "20260801-090000", title="Kickoff",
-                            project="demo")
-        self.new = _meeting(self.root, "20261001-090000", title="Standup",
-                            project="demo")
-        self.elsewhere = _meeting(self.root, "20260901-090000",
-                                  title="Review", project="other")
-        self.loose = _meeting(self.root, "20260915-090000", title="Chat")
-        self.away = _meeting(self.root, "20260820-090000", title="Retro",
-                             project="demo")
-        set_archived(self.away, True)
-        self.state = "idle"
-
-    def meetings(self, project: str = "demo") -> Path:
-        return self.projects / project / "notes" / "meetings"
-
-    def run_cmd(self, command, **given):
-        args = argparse.Namespace(**{
-            "session": [], "all": False, "project": None,
-            "dry_run": False, "force": False, "remove": False,
-            "dir": self.root, **given,
-        })
-        out, err = io.StringIO(), io.StringIO()
-        self.code = None
-        with mock.patch.object(cli, "load_dotenv"), \
-             mock.patch.object(cli, "read_state",
-                               return_value={"status": self.state}), \
-             redirect_stdout(out), redirect_stderr(err):
-            try:
-                command(args)
-            except SystemExit as e:
-                self.code = e.code
-        self.out, self.err = out.getvalue(), err.getvalue()
-
-    def notes(self, *names, **given):
-        """`steno project-notes NAME...` with the options given."""
-        self.run_cmd(cli.cmd_project_notes, session=list(names), **given)
-
-
-class TestWritingProjectNotes(ProjectNotesCase):
-    def test_a_named_meeting_goes_into_its_project(self):
-        self.notes(self.old.name)
-        self.assertIsNone(self.code)
-        self.assertEqual(
-            sorted(p.name for p in self.meetings().iterdir()),
-            [".gitignore", "2026-08-01-0900-kickoff.md", "README.md"],
-        )
-        self.assertIn("20260801-090000  Kickoff  [demo]", self.out)
-        self.assertIn("create  demo/notes/meetings/2026-08-01-0900-kickoff.md",
-                      self.out)
-        self.assertFalse(self.meetings("other").exists())
-
-    def test_without_a_name_it_is_the_latest_meeting(self):
-        self.notes()
-        self.assertIn("20261001-090000  Standup", self.out)
-
-    def test_a_dry_run_lists_what_it_would_do_and_writes_nothing(self):
-        before = _tree(self.projects)
-        meta = (self.old / "meta.json").read_text()
-        self.notes(self.old.name, dry_run=True)
-        self.assertEqual(_tree(self.projects), before)
-        self.assertEqual((self.old / "meta.json").read_text(), meta)
-        self.assertIn("dry run, nothing written: 3 to create", self.out)
-        dry = self.out
-        self.notes(self.old.name)
-        for line in dry.splitlines():
-            if line.startswith("  create"):
-                self.assertIn(line, self.out)
-
-    def test_again_it_writes_nothing_and_says_it_is_up_to_date(self):
-        self.notes(self.old.name)
-        before = _tree(self.projects)
-        self.notes(self.old.name)
-        self.assertEqual(_tree(self.projects), before)
-        self.assertIn("up to date", self.out)
-        self.assertIsNone(self.code)
-
-    def test_all_goes_through_the_filed_meetings_but_the_archived(self):
-        self.notes(all=True)
-        self.assertEqual(
-            sorted(p.name for p in self.meetings().glob("*-*.md")),
-            ["2026-08-01-0900-kickoff.md", "2026-10-01-0900-standup.md"],
-        )
-        self.assertEqual(len(list(self.meetings("other").glob("*-*.md"))), 1)
-        self.assertIn("1 archived meeting left out", self.out)
-        self.assertNotIn("Retro", self.out)
-        self.assertNotIn("Chat", self.out)
-        self.assertIn("3 meetings looked at", self.out)
-        self.assertIsNone(self.code)
-
-    def test_all_dry_run_shows_the_lot_before_anything_is_written(self):
-        before = _tree(self.projects)
-        self.notes(all=True, dry_run=True)
-        self.assertEqual(_tree(self.projects), before)
-        self.assertIn("create", self.out)
-        self.assertIn("dry run, nothing written", self.out)
-
-    def test_a_dry_run_over_all_says_what_the_real_run_then_does(self):
-        """A project's index and .gitignore are made by its first meeting
-        and only added to by the rest: told once, in both runs."""
-        self.notes(all=True, dry_run=True)
-        dry = self.out
-        self.notes(all=True)
-        self.assertEqual(dry.splitlines()[:-1], self.out.splitlines()[:-1])
-        self.assertIn("7 to create", dry)
-        for told in (".gitignore", "README.md"):
-            self.assertEqual(self.out.count(f"demo/notes/meetings/{told}"), 1)
-        self.assertIn("7 created", self.out)
-
-    def test_a_project_limits_all_to_that_project(self):
-        self.notes(all=True, project="other")
-        self.assertFalse(self.meetings().exists())
-        self.assertTrue(self.meetings("other").is_dir())
-        self.assertIn("1 meetings looked at", self.out)
-
-    def test_a_project_the_named_meeting_is_not_in_does_nothing(self):
-        self.notes(self.old.name, project="other")
-        self.assertEqual(self.code, 1)
-        self.assertIn("filed under demo, not other", self.err)
-        self.assertFalse(self.meetings().exists())
-
-    def test_a_meeting_with_no_project_has_nowhere_to_go(self):
-        self.notes(self.loose.name)
-        self.assertEqual(self.code, 1)
-        self.assertIn("not filed under a project", self.out)
-
-    def test_a_name_and_all_together_are_refused(self):
-        self.notes(self.old.name, all=True)
-        self.assertEqual(self.code, 1)
-        self.assertFalse(self.meetings().exists())
-
-    def test_two_names_are_refused(self):
-        self.notes(self.old.name, self.new.name)
-        self.assertEqual(self.code, 1)
-        self.assertIn("name one meeting", self.err)
-        self.assertFalse(self.meetings().exists())
-
-    def test_switched_off_it_refuses_and_force_does_it_by_hand(self):
-        os.environ[projectnotes.SWITCH_ENV] = "0"
-        self.notes(self.old.name)
-        self.assertEqual(self.code, 1)
-        self.assertIn("--force", self.err)
-        self.assertFalse(self.meetings().exists())
-        self.notes(self.old.name, force=True)
-        self.assertIsNone(self.code)
-        self.assertTrue(self.meetings().is_dir())
-
-    def test_the_meeting_being_recorded_is_not_written(self):
-        self.state = "recording"
-        self.notes(self.new.name)
-        self.assertEqual(self.code, 1)
-        self.assertIn("being recorded", self.err)
-        self.assertFalse(self.meetings().exists())
-        self.notes(all=True)
-        self.assertNotIn("Standup", self.out)
-
-    def test_a_page_that_is_not_steno_s_is_left_and_named(self):
-        self.meetings().mkdir(parents=True)
-        mine = self.meetings() / "2026-08-01-0900-kickoff.md"
-        mine.write_text("my own page\n")
-        self.notes(self.old.name)
-        self.assertEqual(mine.read_text(), "my own page\n")
-        self.assertIn("skip", self.out)
-        self.assertIn("not written by steno", self.out)
-
-    def test_a_file_in_the_way_of_each_meeting_is_said_once_and_not_logged(self):
-        self.meetings().mkdir(parents=True)
-        (self.meetings() / "README.md").write_text("my index\n")
-        with self.assertNoLogs("steno.projectnotes", "WARNING"):
-            self.notes(all=True)
-        self.assertEqual(self.out.count("skip    demo/notes/meetings/README.md"),
-                         1)
-        self.assertEqual((self.meetings() / "README.md").read_text(),
-                         "my index\n")
-
-    def test_a_project_that_is_not_a_directory_is_said_not_made(self):
-        shutil.rmtree(self.projects / "demo")
-        self.notes(self.old.name)
-        self.assertIn("no such project", self.out)
-        self.assertFalse((self.projects / "demo").exists())
-
-
-class TestRemovingProjectNotes(ProjectNotesCase):
-    def test_it_takes_the_pages_and_their_index_line_away(self):
-        self.notes(all=True)
-        self.notes(self.old.name, remove=True)
-        self.assertIsNone(self.code)
-        self.assertEqual(
-            [p.name for p in self.meetings().glob("*kickoff*")], []
-        )
-        self.assertIn("remove  demo/notes/meetings/2026-08-01-0900-kickoff.md",
-                      self.out)
-        index = (self.meetings() / "README.md").read_text()
-        self.assertNotIn("Kickoff", index)
-        self.assertIn("Standup", index)
-
-    def test_it_works_on_an_archived_meeting_which_all_leaves_alone(self):
-        self.notes(self.away.name)
-        self.assertTrue(self.meetings().is_dir())
-        self.notes(self.away.name, remove=True)
-        self.assertFalse(self.meetings().exists())
-
-    def test_a_dry_run_removes_nothing(self):
-        self.notes(self.old.name)
-        before = _tree(self.projects)
-        self.notes(self.old.name, remove=True, dry_run=True)
-        self.assertEqual(_tree(self.projects), before)
-        self.assertIn("remove", self.out)
-
-    def test_a_meeting_with_no_pages_in_a_project_says_so(self):
-        self.notes(self.old.name, remove=True)
-        self.assertIsNone(self.code)
-        self.assertIn("no pages in a project", self.out)
-
-    def test_an_unknown_name_fails_but_the_others_still_go(self):
-        self.notes(self.old.name)
-        self.notes("nope", self.old.name, remove=True)
-        self.assertEqual(self.code, 1)
-        self.assertFalse(self.meetings().exists())
-
-    def test_it_needs_a_name(self):
-        self.notes(remove=True)
-        self.assertEqual(self.code, 1)
-        self.assertIn("--remove needs", self.err)
-
-    def test_the_options_that_choose_what_to_write_are_refused(self):
-        """`--all` ignored would leave the folder as it was while the
-        person thinks it was cleared."""
-        self.notes(all=True)
-        before = _tree(self.projects)
-        for given in ({"all": True}, {"project": "demo"}, {"force": True}):
-            with self.subTest(**given):
-                self.notes(self.old.name, remove=True, **given)
-                self.assertEqual(self.code, 1)
-                self.assertIn("--remove takes meeting names only", self.err)
-                self.assertEqual(_tree(self.projects), before)
-
-    def test_it_takes_several_names_from_the_command_line(self):
-        argv = ["steno", "project-notes", "--remove", "a", "b"]
-        with mock.patch.object(sys, "argv", argv), \
-             mock.patch.object(cli, "cmd_project_notes") as run:
-            cli.main()
-        args = run.call_args.args[0]
-        self.assertEqual(args.session, ["a", "b"])
-        self.assertTrue(args.remove)
-
-
-class TestProjectNotesFollowOtherCommands(ProjectNotesCase):
-    def summarize(self, session_dir: Path, project: str | None):
-        """`steno summarize` with the model stood in for: what the real
-        one leaves on disk is a summary and a title in meta.json."""
-        async def fake(session_dir, _model, _brief):
-            body = "## TL;DR\n- Ship it\n\n## Action items\n- Send it\n"
-            (session_dir / "summary.md").write_text(f"# New\n\n{body}")
-            update_meta(session_dir, title="New", project=project)
-            return Summary("New", body, project)
-
-        out = io.StringIO()
-        with mock.patch.object(cli, "summarize_session", fake), \
-             redirect_stdout(out), redirect_stderr(io.StringIO()):
-            cli._summarize_one(session_dir, "m", None)
-        return out.getvalue()
-
-    def test_a_summary_with_no_project_goes_nowhere(self):
-        out = self.summarize(self.loose, None)
-        self.assertEqual(list(self.projects.rglob("notes")), [])
-        self.assertNotIn("project notes", out)
-
-    def test_a_summary_with_a_project_writes_the_pages_and_says_so(self):
-        out = self.summarize(self.loose, "demo")
-        self.assertIn("-> demo/notes/meetings: 3 files changed", out)
-        page = self.meetings() / "2026-09-15-0900-new.md"
-        self.assertIn("- [ ] Send it", page.read_text())
-
-    def test_summarizing_again_replaces_the_pages_under_its_new_title(self):
-        self.notes(self.old.name)
-        self.summarize(self.old, "demo")
-        self.assertEqual(
-            sorted(p.name for p in self.meetings().glob("2026-08-*")),
-            ["2026-08-01-0900-new.md"],
-        )
-        self.assertIn("Ship it", (self.meetings() / "2026-08-01-0900-new.md")
-                      .read_text())
-
-    def test_realigning_a_meeting_in_a_project_writes_its_pages_again(self):
-        """The page has no words (#43), but its length is the new
-        transcript's."""
-        self.notes(self.old.name)
-        page = self.meetings() / "2026-08-01-0900-kickoff.md"
-        self.assertIn("duration_min: 0\n", page.read_text())
-        (self.old / "transcript.jsonl").write_text("".join(
-            json.dumps({"ts": ts, "speaker": "them", "text": "hello again"})
-            + "\n" for ts in (1000.0, 1300.0)
-        ))
-        self.realign(self.old)
-        self.assertIn("duration_min: 5\n", page.read_text())
-        self.assertNotIn("hello again", page.read_text())
-
-    def test_realigning_a_meeting_with_no_pages_writes_none(self):
-        self.realign(self.old)
-        self.assertFalse(self.meetings().exists())
-
-    def realign(self, session_dir: Path) -> None:
-        args = argparse.Namespace(
-            session=session_dir.name, all=False, force=True, dry_run=False,
-            yes=True, dir=self.root,
-        )
-        with mock.patch.dict(os.environ, {"DEEPGRAM_API_KEY": "k"}), \
-             mock.patch.object(cli, "load_dotenv"), \
-             mock.patch.object(cli, "plan",
-                               return_value=Plan(session_dir, 1.0, False)), \
-             mock.patch.object(cli, "format_plan", return_value="plans"), \
-             mock.patch.object(cli, "realign_session",
-                               mock.AsyncMock(return_value=1)), \
-             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            cli.cmd_realign(args)
-
-
-class TestDeleteTakesTheCopyWithIt(ProjectNotesCase):
-    def delete(self, outcome: str, session_dir: Path | None = None):
-        session_dir = session_dir or self.old
-        seen = {}
-
-        def fake_delete(_folder, permanent=False):  # noqa: ARG001
-            seen["pages"] = sorted(p.name for p in self.meetings().glob(
-                "*kickoff*"))
-            return (outcome, Path("/t") if outcome == "trashed" else None)
-
-        with mock.patch.object(cli, "forget_asst", return_value=0), \
-             mock.patch.object(cli, "delete_session", fake_delete):
-            self.run_cmd(cli.cmd_delete, session=session_dir.name, yes=True,
-                         permanent=False)
-        return seen["pages"]
-
-    def test_the_pages_are_gone_before_the_meeting_is(self):
-        self.notes(self.old.name)
-        self.assertEqual(self.delete("trashed"), [])
-        self.assertIn("taken out of demo's notes:", self.out)
-        self.assertIn("remove", self.out)
-        self.assertIn("moved to trash", self.out)
-        self.assertEqual(
-            [p.name for p in self.meetings().glob("*kickoff*")], []
-        )
-
-    def test_a_meeting_that_could_not_be_deleted_is_put_back(self):
-        self.notes(self.old.name)
-        self.assertEqual(self.delete("failed"), [])
-        self.assertEqual(self.code, 1)
-        self.assertEqual(len(list(self.meetings().glob("*kickoff*"))), 1)
-
-    def test_a_meeting_with_no_pages_in_a_project_costs_it_nothing(self):
-        self.assertEqual(self.delete("trashed"), [])
-        self.assertFalse(self.meetings().exists())
-        self.assertNotIn("remove", self.out)
-
-    def test_a_copy_that_cannot_be_taken_out_keeps_the_meeting(self):
-        """The record of where the copy is lives in meta.json, which goes
-        with the meeting: delete anyway and the summary page is left
-        in the project for good."""
-        self.notes(self.old.name)
-        before = (self.old / "meta.json").read_text()
-        denied = PermissionError(errno.EACCES, "Permission denied")
-        with mock.patch.object(cli, "forget_asst") as forget, \
-             mock.patch.object(cli, "delete_session") as delete, \
-             mock.patch.object(Path, "unlink", side_effect=denied):
-            self.run_cmd(cli.cmd_delete, session=self.old.name, yes=True,
-                         permanent=False)
-        self.assertEqual(self.code, 1)
-        forget.assert_not_called()  # its tasks stay filed too
-        delete.assert_not_called()
-        self.assertIn("Permission denied", self.err)
-        self.assertIn("was not deleted", self.err)
-        self.assertEqual((self.old / "meta.json").read_text(), before)
-        self.assertEqual(len(list(self.meetings().glob("*kickoff*"))), 1)
-        # Once the folder can be written, the same command finishes.
-        self.assertEqual(self.delete("trashed"), [])
-        self.assertEqual(list(self.meetings().glob("*kickoff*")), [])

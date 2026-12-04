@@ -20,11 +20,6 @@ os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/steno-tests"
 # the launcher's own switch for callers that only read.
 os.environ["ASST_NO_REBUILD"] = "1"
 
-# The same for the vault: a test run must not make links in the user's
-# real Obsidian. Tests that mean to exercise the sync point
-# STENO_OBSIDIAN_DIR at a scratch one.
-os.environ["STENO_OBSIDIAN_DIR"] = "/nonexistent/steno-tests-vault"
-
 # The default provider runs the real `claude` on the user's subscription.
 # Tests reach model hosts only through a mock transport, so they run on an
 # HTTP provider; the tests of `claude -p` put a fake `claude` on PATH.

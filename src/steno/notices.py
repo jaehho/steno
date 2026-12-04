@@ -11,13 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from .notesjob import NotesPhase, NotesState
 from .state import MANUAL
-
-if TYPE_CHECKING:
-    from .projectnotes import Result
 
 # The id the recording notice is sent and withdrawn under.
 RECORDING_NOTIFICATION = "recording"
@@ -31,8 +27,6 @@ ERROR_NOTICES = {
     "engine": "Steno hit an error",
 }
 ERROR_NOTICE_EVERY_S = 60
-# Files a notice names before it says "…".
-NAMED_AT_MOST = 2
 
 # A meeting in a room (steno.room): its recording waits on the laptop
 # for the user's word that everyone agreed.
@@ -152,26 +146,6 @@ def notes_status_detail(
     if state is NotesState.FAILED and error:
         return error
     return None
-
-
-def project_notes_problem(result: Result) -> str:
-    """What to tell the person when a meeting's project notes were not
-    written all the way, "" when there is nothing to tell.
-
-    A page that is not steno's to replace is left as it is and named;
-    a write that failed says why. A meeting with no project, or notes
-    switched off, is not a problem and says nothing.
-    """
-    if result.error:
-        return f"Project notes: {result.error}"
-    left = result.skipped
-    if not left:
-        return ""
-    shown = left[:NAMED_AT_MOST]
-    names = ", ".join(c.path.name for c in shown)
-    if len(left) > len(shown):
-        names += ", …"
-    return f"Project notes: left {names} as it is ({left[0].note})"
 
 
 def describe_notice(notice: Notice) -> str:
