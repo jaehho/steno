@@ -14,7 +14,7 @@ import contextlib
 import json
 import os
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,9 +25,6 @@ NOT_PASSED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 # One `assistant` event carries a whole message; the default 64 KiB line limit
 # is not enough once a tool result is in it.
 LINE_LIMIT = 1 << 24
-# `<project>/notes/meetings`: steno's copies of earlier meetings, which a
-# summary of this one must not read (projectnotes.py).
-WITHHELD = ("notes", "meetings")
 
 
 class ClaudeCodeError(RuntimeError):
@@ -58,29 +55,13 @@ def child_env(environ: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in environ.items() if k not in NOT_PASSED}
 
 
-def withheld_dirs(root: Path) -> list[Path]:
-    """Each project's meeting notes under `root`, where they are named and
-    where a link leads them, so a deny rule covers both."""
-    found: list[Path] = []
-    with contextlib.suppress(OSError):
-        for project in sorted(root.iterdir()):
-            folder = project.joinpath(*WITHHELD)
-            if folder.is_dir():
-                found += dict.fromkeys([folder.absolute(), folder.resolve()])
-    return found
-
-
-def read_rules(root: Path, withheld: Iterable[Path]) -> tuple[str, list[str]]:
-    """The allow rule for `root` and the deny rules for `withheld`.
+def read_rule(root: Path) -> str:
+    """The allow rule for `root`.
 
     A leading `//` makes a rule an absolute path. Grep and Glob are
-    governed by Read rules, a deny wins over an allow, and anything
-    unmatched is refused in -p mode.
+    governed by Read rules, and anything unmatched is refused in -p mode.
     """
-    return (
-        f"Read(/{root.resolve()}/**)",
-        [f"Read(/{folder}/**)" for folder in withheld],
-    )
+    return f"Read(/{root.resolve()}/**)"
 
 
 def build_argv(  # noqa: PLR0913 - one call shape: the model config and its scope
@@ -104,10 +85,8 @@ def build_argv(  # noqa: PLR0913 - one call shape: the model config and its scop
     if read_root is None:
         argv += ["--tools", ""]
     else:
-        allow, deny = read_rules(read_root, withheld_dirs(read_root))
-        argv += ["--tools", ",".join(READ_TOOLS), "--allowedTools", allow]
-        if deny:
-            argv += ["--disallowedTools", *deny]
+        argv += ["--tools", ",".join(READ_TOOLS),
+                 "--allowedTools", read_rule(read_root)]
     if schema is not None:
         argv += ["--json-schema", json.dumps(schema)]
     if output_format == "stream-json":
