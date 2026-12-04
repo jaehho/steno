@@ -104,6 +104,8 @@ if state["down"]:
 if args[:1] == ["--json"]:
     args = args[1:]
 cmd, rest = args[0], args[1:]
+if cmd in state["silent"]:
+    fail("no answer")
 if cmd == "lists":
     shown = next(r for r in sample("lists.json") if not r["inbox"])
     print(json.dumps([dict(shown, name=n) for n in state["lists"]]))
@@ -170,8 +172,8 @@ class FakeAsst:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
         self._state = {
-            "down": False, "refuse_rm": [], "lists": list(lists), "tasks": [],
-            "contract": str(CONTRACT),
+            "down": False, "silent": [], "refuse_rm": [],
+            "lists": list(lists), "tasks": [], "contract": str(CONTRACT),
         }
         self._write()
         script = self.dir / "asst"
@@ -235,6 +237,14 @@ class FakeAsst:
     def lists(self, names: tuple[str, ...]) -> None:
         state = self._read()
         state["lists"] = list(names)
+        self._state = state
+        self._write()
+
+    def silence(self, *commands: str) -> None:
+        """Only these commands get no answer (exit 1) while the rest
+        work, as when asstd goes away between two calls."""
+        state = self._read()
+        state["silent"] = list(commands)
         self._state = state
         self._write()
 

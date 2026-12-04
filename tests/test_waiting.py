@@ -222,6 +222,29 @@ class TestFiling(FilingCase):
         theirs = [t for t in load_todos(self.dir) if t.owner == "them"]
         self.assertTrue(all(not t.uid for t in theirs))
 
+    def test_yours_go_to_the_inbox_when_only_the_lists_get_no_answer(self):
+        """`asst lists` gets no answer while `add` works. lab cannot be
+        told from no such list, so yours still file, into the inbox, and
+        the log says it was asst not answering."""
+        asst = self._asst("lab", "Waiting")
+        asst.silence("lists")
+        with self.assertLogs("steno.asst", "WARNING") as logs:
+            sync_todos(self.dir, SUMMARY)
+        (mine,) = asst.tasks()
+        self.assertEqual((mine["title"], mine["list_name"]),
+                         (FIGURES, "Inbox"))
+        self.assertEqual(self.row(FIGURES).list_name, "Inbox")
+        (line,) = logs.output
+        self.assertIn(f"{SESSION}: asst did not answer for its lists", line)
+        self.assertIn("not the lab list", line)
+
+    def test_no_project_list_files_yours_into_the_inbox_quietly(self):
+        asst = self._asst("Waiting")
+        with self.assertNoLogs("steno.asst", "WARNING"):
+            sync_todos(self.dir, SUMMARY)
+        (mine,) = [t for t in asst.tasks() if t["title"] == FIGURES]
+        self.assertEqual(mine["list_name"], "Inbox")
+
     def test_the_switch_still_keeps_everything_off_asst(self):
         asst = self._asst("lab", "Waiting")
         with mock.patch.dict(os.environ, {asstlink.OFF_ENV: "1"}):
@@ -372,6 +395,23 @@ class TestChangingHands(FilingCase):
         self.assertIn("stays in the list it was filed in", line)
         asst.down = False
         self.assertEqual(self.task(asst, uid)["list_name"], "lab")
+
+    def test_one_now_yours_goes_to_the_inbox_when_the_lists_get_no_answer(
+        self,
+    ):
+        asst = self._asst("lab", "Waiting")
+        sync_todos(self.dir, SUMMARY)
+        uid = self.row(SHEET).uid
+        asst.silence("lists")
+        with self.assertLogs("steno.asst", "WARNING") as logs:
+            sync_todos(self.dir, SWAPPED)
+        task = self.task(asst, uid)
+        # Moved with `--list inbox`, which the fake keeps as given.
+        self.assertEqual((task["list_name"], task["title"]), ("inbox", SHEET))
+        self.assertEqual(self.row(SHEET).list_name, "Inbox")
+        (line,) = logs.output
+        self.assertIn(f"{SESSION}: asst did not answer for its lists", line)
+        self.assertIn("not the lab list", line)
 
     def test_a_task_moved_by_hand_is_not_moved_back(self):
         asst = self._asst("lab", "thesis", "Waiting")
