@@ -39,6 +39,7 @@ optdepends=(
   'claude-code: `steno brief --new` drafts your brief with it'
   'libnotify: desktop notifications when a summary is ready'
   'python-numpy: `steno clean-echo`, for meetings recorded on speakers'
+  'python-icalendar: the calendar names who may be at a room meeting (STENO_CALENDAR_DIR)'
 )
 makedepends=(
   'python-build'

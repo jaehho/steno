@@ -249,7 +249,7 @@ whose lines and to-dos are yours as on a call. A voice is named by a
 first-person introduction ("I'm Ana"; in a room "This is Ana" is usually
 someone introducing Ana, so it names nobody), or by the summary, with a name
 someone was expected by: the calendar event at that hour (`STENO_CALENDAR_DIR`,
-folders of `.ics` files joined with `:`), names learned in earlier meetings of
+folders of `.ics` files joined with `:`; needs `python-icalendar`), names learned in earlier meetings of
 the same project, and your own (`STENO_USER_NAME`), which makes that voice
 "You". Every to-do of a room summary waits under "Whose are these?" with Mine
 and Not mine (in the row's menu too, keys y and t), and none goes to asst until
