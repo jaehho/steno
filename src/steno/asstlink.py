@@ -155,11 +155,6 @@ def fetch_list_names() -> list[str] | None:
     return [str(r["name"]) for r in _parse_tasks(raw) if r.get("name")]
 
 
-def list_names() -> list[str]:
-    """Every asst list name. Empty when asst cannot answer."""
-    return fetch_list_names() or []
-
-
 def target_list(session_dir: Path, project: str | None = None) -> str | None:
     """asst list for this meeting's project, or None for the inbox.
 

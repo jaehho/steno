@@ -337,7 +337,7 @@ class TestOffSwitch(unittest.TestCase):
         with mock.patch.object(asstlink.subprocess, "run") as run, \
              mock.patch.object(asstlink.subprocess, "Popen") as popen:
             self.assertIsNone(asstlink._run(["lists"]))
-            self.assertEqual(asstlink.list_names(), [])
+            self.assertIsNone(asstlink.fetch_list_names())
             self.assertIsNone(asstlink.target_list(self.session, "thesis"))
             self.assertIsNone(asstlink.add_todo(self.session, "Send", "send"))
             self.assertFalse(asstlink.set_done("0F27", True))
@@ -352,7 +352,7 @@ class TestOffSwitch(unittest.TestCase):
         """The control: the same call does run asst without the switch."""
         with mock.patch.object(asstlink.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
-            asstlink.list_names()
+            asstlink.fetch_list_names()
         run.assert_called_once()
 
 

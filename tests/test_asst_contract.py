@@ -62,7 +62,7 @@ class TestSamples(unittest.TestCase):
         with mock.patch.object(
             asstlink, "_run", lambda _args: sample("lists.json")
         ):
-            self.assertEqual(asstlink.list_names(), ["Inbox", "thesis"])
+            self.assertEqual(asstlink.fetch_list_names(), ["Inbox", "thesis"])
 
     def test_pull(self):
         def _run(args):
