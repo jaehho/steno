@@ -35,7 +35,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import livesrc, migrate_legacy, projectnotes, shadow
+from . import livesrc, migrate_legacy, shadow
 from .detect import (
     DEFAULT_ALLOW,
     RecordingStream,
@@ -63,7 +63,6 @@ from .notices import (
     describe_notice,
     error_notice,
     notes_status_detail,
-    project_notes_problem,
     recording_notice,
     room_kept_notice,
     summary_notice,
@@ -86,7 +85,7 @@ REPUBLISH_S = 20
 SYNC_FIRST_S = 60
 SYNC_EVERY_S = 600
 # How long a quit waits for a meeting that is ending to be turned into
-# notes, and then for its to-dos and project notes.
+# notes, and then for its to-dos to be filed.
 STOP_TIMEOUT_S = 90.0
 FINISH_TIMEOUT_S = 20.0
 # The shadow's traces: how often it looks at the microphone streams
@@ -105,19 +104,6 @@ def prepare_sessions(root: Path | None) -> None:
         pass
     prune_audio()
     mark_all(session_dirs(root))
-
-
-def write_landed(session_dir: Path) -> str:
-    """Put a summary that has just landed into its project, if it has
-    one. What to tell the person, if anything. Never raises: the
-    notification and the window must hear of the summary whatever
-    happened to the copy."""
-    try:
-        result = projectnotes.try_write(session_dir)
-    except Exception:
-        log.exception("project notes: %s", session_dir.name)
-        return "Project notes: not written, see the log"
-    return project_notes_problem(result)
 
 
 def sync_once() -> None:
@@ -159,8 +145,7 @@ class Listener:
 
     The decisions of the window's app (`App._on_event`), with the
     desktop behind `sinks`. `is_recording` says whether the engine is
-    recording now; `finish` turns a landed summary into to-dos and
-    project notes and returns what to tell the person.
+    recording now; `finish` files a landed summary's to-dos.
     """
 
     def __init__(
@@ -168,7 +153,7 @@ class Listener:
         sinks: Sinks,
         *,
         is_recording: Callable[[], bool],
-        finish: Callable[[SummaryReady], str] | None = None,
+        finish: Callable[[SummaryReady], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.sinks = sinks
@@ -215,15 +200,13 @@ class Listener:
             self.sinks.publish("finalizing", detail, None)
 
     async def _finish(self, event: SummaryReady) -> None:
-        """File the summary's to-dos and write its project notes off the
-        loop, then say the summary is ready."""
-        problem = await asyncio.to_thread(self.finish, event)
+        """File the summary's to-dos off the loop, then say the summary
+        is ready."""
+        await asyncio.to_thread(self.finish, event)
         if not event.requested:
             self.sinks.notify(summary_notice(
                 event.session_dir, event.title, held_count(event.session_dir)
             ))
-        if problem:
-            log.warning("%s: %s", event.session_dir.name, problem)
 
     def _on_error(self, event: EngineError) -> None:
         """A failure the person has to hear about, at most once a minute
@@ -239,14 +222,12 @@ class Listener:
         self.sinks.notify(notice)
 
 
-def finish_summary(event: SummaryReady) -> str:
-    """File a landed summary's to-dos, then write its project notes.
-    What to tell the person, "" for nothing. Never raises."""
+def finish_summary(event: SummaryReady) -> None:
+    """File a landed summary's to-dos. Never raises."""
     try:
         sync_todos(event.session_dir, event.body)
     except Exception:
         log.exception("to-dos: %s", event.session_dir.name)
-    return write_landed(event.session_dir)
 
 
 # --------------------------------------------------------------- shadow
@@ -336,8 +317,7 @@ class ShadowEngine(Engine):
             )
             log.info(
                 "would stop recording %s (%s) after %s, then transcribe "
-                "your side, write the summary, file its to-dos and write "
-                "its project notes",
+                "your side, write the summary and file its to-dos",
                 session_dir.name, rec.app if rec is not None else "",
                 took,
             )

@@ -52,7 +52,6 @@ from ..listener import (
     SYNC_FIRST_S,
     prepare_sessions,
     sync_once,
-    write_landed,
 )
 from ..notes import held_count, sync_todos
 from ..notesjob import NotesState
@@ -72,7 +71,6 @@ from ..state import clear_state, write_state
 from ..summarize import sessions_root
 from ..sync import remote as sync_remote
 from .bridge import EngineBridge
-from .rewrite import Rewriter
 from .tray import Tray
 
 log = logging.getLogger(__name__)
@@ -106,9 +104,6 @@ class App(Adw.Application):
         self._said_still_listening = False
         self._error_noticed: dict[str, float] = {}
         self._todo_workers: list[threading.Thread] = []
-        # Keeps the meetings' pages in their projects current as they are
-        # edited in the window; lives as long as the app, not the window.
-        self.rewriter = Rewriter(on_problem=self._notes_problem)
         self.tray: Tray | None = None
         self.source: livesrc.Source | None = None
         self._sync_workers: list[threading.Thread] = []
@@ -211,10 +206,8 @@ class App(Adw.Application):
             # now: cut short, they would stay open there.
             for worker in self._window.meeting.asst_workers:
                 worker.join(timeout=20)
-            # What was typed last, and the pages that were waiting for a
-            # pause.
+            # What was typed last.
             self._window.meeting.flush_notes()
-        self.rewriter.shutdown()
         if self.tray is not None:
             self.tray.stop()
         clear_state()
@@ -425,25 +418,18 @@ class App(Adw.Application):
             finally:
                 # The to-dos are in todos.json by now, and the page lists
                 # them.
-                GLib.idle_add(arrived, write_landed(event.session_dir))
+                GLib.idle_add(arrived)
 
-        def arrived(problem: str) -> bool:
+        def arrived() -> bool:
             if not event.requested:
                 self._notify_summary(event.session_dir, event.title)
             if self._window is not None:
                 self._window.on_event(event)
-            self._notes_problem(problem)
             return GLib.SOURCE_REMOVE
 
         worker = threading.Thread(target=work, name="steno-todos", daemon=True)
         self._todo_workers = [w for w in self._todo_workers if w.is_alive()] + [worker]
         worker.start()
-
-    def _notes_problem(self, text: str) -> None:
-        """Project notes left a page alone or could not write one: said in
-        the window if it is up, and in the log either way."""
-        if text and self._window is not None:
-            self._window._toast(text)
 
     def _sync_first(self) -> bool:
         self._sync_tick()

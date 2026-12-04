@@ -155,7 +155,7 @@ class TestErase(Copies):
 
 
 def page(folder: Path, name: str, session: str) -> Path:
-    """A project page steno wrote for `session`, as projectnotes does."""
+    """A project page an earlier steno wrote for `session` (until #47)."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     path.write_text(

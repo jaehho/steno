@@ -54,20 +54,6 @@ class TestMenuModel(unittest.TestCase):
         self.assertIn("meeting.archive", kept)
         self.assertNotIn("meeting.unarchive", kept)
 
-    def test_its_pages_in_the_project_are_offered_only_when_it_has_some(self):
-        self.assertNotIn("meeting.show-notes", menu_actions(meeting_menu_model()))
-        shown = menu_actions(meeting_menu_model(has_notes=True))
-        self.assertIn("meeting.show-notes", shown)
-        self.assertEqual(
-            shown.index("meeting.show-notes"),
-            shown.index("meeting.project") + 1,
-        )
-        for archived in (False, True):
-            self.assertIn(
-                "meeting.show-notes",
-                menu_actions(meeting_menu_model(archived, has_notes=True)),
-            )
-
     def test_joining_is_offered_only_when_there_is_a_meeting_before(self):
         self.assertNotIn("meeting.merge", menu_actions(meeting_menu_model()))
         joined = menu_actions(meeting_menu_model(has_previous=True))
