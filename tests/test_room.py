@@ -15,6 +15,7 @@ tests/fakeasst.py: nothing leaves the machine.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import tempfile
@@ -44,6 +45,11 @@ from steno.summarize import (
     summarize_session,
 )
 from tests.fakeasst import FakeAsst
+
+needs_icalendar = unittest.skipIf(
+    importlib.util.find_spec("icalendar") is None,
+    "python-icalendar not installed",
+)
 
 # Any zone and day will do; these are nobody's.
 ZONE = ZoneInfo("Asia/Tokyo")
@@ -388,6 +394,7 @@ class TestIntroductions(Scratch):
                       fake.call_args.kwargs["system"])
 
 
+@needs_icalendar
 class TestCalendar(Scratch):
     def setUp(self):
         super().setUp()
@@ -454,6 +461,7 @@ class TestRoomSummary(Scratch):
             ))
         return fake
 
+    @needs_icalendar
     def test_the_model_sees_voices_and_who_was_expected(self):
         fake = self.summarize([])
         transcript = fake.call_args.args[0]
@@ -468,6 +476,7 @@ class TestRoomSummary(Scratch):
         self.assertIn("voices", fake.call_args.kwargs["schema"]["required"])
         self.assertIs(load_meta(self.folder)["room"], True)
 
+    @needs_icalendar
     def test_no_project_no_names_from_earlier_meetings(self):
         meta = json.loads((self.folder / "meta.json").read_text())
         meta.pop("project")
