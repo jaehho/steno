@@ -7,7 +7,22 @@ services it calls, and these exist to keep it that way.
 import os
 from unittest import mock
 
-from steno import asstlink
+# Set before anything imports steno, so nothing in it can start GStreamer
+# first. A meeting page with audio asks GStreamer whether it can play
+# (gui/player.py), and GStreamer that finds no registry at its path loads
+# every installed plugin to build one, whatever GST_REGISTRY_UPDATE says;
+# nvcodec initialises CUDA and vulkan asks the NVIDIA driver for its
+# devices as they load (gotcha #50, dotfiles#102). No test plays audio,
+# so GStreamer gets no plugin paths, as in GStreamer's own test suites, and
+# a registry path that never exists: an empty scan of the user's registry
+# would rewrite it with no plugins. CUDA stays hidden from anything else.
+GST_REGISTRY = "/nonexistent/steno-tests/gstreamer-registry.bin"
+os.environ["GST_PLUGIN_SYSTEM_PATH_1_0"] = ""
+os.environ["GST_PLUGIN_PATH_1_0"] = ""
+os.environ["GST_REGISTRY_1_0"] = GST_REGISTRY
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+from steno import asstlink  # noqa: E402 - the environment above comes first
 
 # Second layer, below the patch: the session bus asst talks to. Even if a
 # run loads the test modules without this package (gotcha #13 recurred that
