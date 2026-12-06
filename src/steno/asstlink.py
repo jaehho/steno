@@ -155,23 +155,31 @@ def fetch_list_names() -> list[str] | None:
     return [str(r["name"]) for r in _parse_tasks(raw) if r.get("name")]
 
 
-def list_names() -> list[str]:
-    """Every asst list name. Empty when asst cannot answer."""
-    return fetch_list_names() or []
-
-
 def target_list(session_dir: Path, project: str | None = None) -> str | None:
     """asst list for this meeting's project, or None for the inbox.
 
     A project with no matching list is not an error: meeting items still file,
     just into the inbox. asst accepts an unambiguous case-insensitive prefix,
     so match that way here and fall back rather than let `add` fail.
+
+    asst not answering for its lists gives the inbox as well: a task in
+    the inbox beats one left unfiled until the meeting is summarized
+    again. That reads like having no such list and is not, so it is
+    logged.
     """
     if project is None:
         project = _project_of(session_dir)
-    if not project:
+    if not project or not available():
         return None
-    names = list_names()
+    names = fetch_list_names()
+    if names is None:
+        log.warning(
+            "%s: asst did not answer for its lists; any of yours it takes "
+            "now go to its inbox, not the %s list, and no later summary "
+            "moves them; the rest stay unfiled or where they were",
+            session_dir.name, project,
+        )
+        return None
     if project in names:
         return project
     low = project.lower()

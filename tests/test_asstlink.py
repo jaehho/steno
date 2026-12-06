@@ -122,22 +122,45 @@ class TestTargetList(unittest.TestCase):
         (self.session / "meta.json").write_text(
             json.dumps({"project": "thesis"}) + "\n"
         )
+        available = mock.patch.object(asstlink, "available", lambda: True)
+        available.start()
+        self.addCleanup(available.stop)
+
+    @staticmethod
+    def _lists(names: list[str] | None):
+        return mock.patch.object(asstlink, "fetch_list_names", lambda: names)
 
     def test_exact_list(self):
-        with mock.patch.object(asstlink, "list_names", lambda: ["thesis", "steno"]):
+        with self._lists(["thesis", "steno"]):
             self.assertEqual(asstlink.target_list(self.session), "thesis")
 
     def test_unambiguous_prefix(self):
-        with mock.patch.object(asstlink, "list_names", lambda: ["thesis-notes", "steno"]):
+        with self._lists(["thesis-notes", "steno"]):
             self.assertEqual(asstlink.target_list(self.session), "thesis-notes")
 
     def test_unknown_project_falls_back_to_inbox(self):
-        with mock.patch.object(asstlink, "list_names", lambda: ["steno", "dotfiles"]):
+        with self._lists(["steno", "dotfiles"]), \
+             self.assertNoLogs("steno.asst", "WARNING"):
             self.assertIsNone(asstlink.target_list(self.session))
+
+    def test_no_answer_falls_back_to_inbox_and_says_so(self):
+        with self._lists(None), \
+             self.assertLogs("steno.asst", "WARNING") as logs:
+            self.assertIsNone(asstlink.target_list(self.session))
+        (line,) = logs.output
+        self.assertIn(f"{self.session.name}: asst did not answer", line)
+        self.assertIn("not the thesis list", line)
+
+    def test_no_asst_is_inbox_without_asking_or_a_word(self):
+        with mock.patch.object(asstlink, "available", lambda: False), \
+             mock.patch.object(asstlink, "fetch_list_names") as fetch, \
+             self.assertNoLogs("steno.asst", "WARNING"):
+            self.assertIsNone(asstlink.target_list(self.session))
+        fetch.assert_not_called()
 
     def test_no_project_is_inbox(self):
         (self.session / "meta.json").write_text("{}\n")
-        with mock.patch.object(asstlink, "list_names", lambda: ["thesis"]):
+        with self._lists(["thesis"]):
             self.assertIsNone(asstlink.target_list(self.session))
 
 
@@ -314,7 +337,7 @@ class TestOffSwitch(unittest.TestCase):
         with mock.patch.object(asstlink.subprocess, "run") as run, \
              mock.patch.object(asstlink.subprocess, "Popen") as popen:
             self.assertIsNone(asstlink._run(["lists"]))
-            self.assertEqual(asstlink.list_names(), [])
+            self.assertIsNone(asstlink.fetch_list_names())
             self.assertIsNone(asstlink.target_list(self.session, "thesis"))
             self.assertIsNone(asstlink.add_todo(self.session, "Send", "send"))
             self.assertFalse(asstlink.set_done("0F27", True))
@@ -329,7 +352,7 @@ class TestOffSwitch(unittest.TestCase):
         """The control: the same call does run asst without the switch."""
         with mock.patch.object(asstlink.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
-            asstlink.list_names()
+            asstlink.fetch_list_names()
         run.assert_called_once()
 
 
