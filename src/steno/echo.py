@@ -412,17 +412,20 @@ def suppress_residual(residual, estimate, far=None, path_gain: float = 0.0):
     hop = frame // 2
     window = np.sqrt(np.hanning(frame + 1)[:frame])
     padded = ((max(0, len(residual) - frame)) // hop + 1) * hop + frame
-    left = np.zeros(padded)
+    # Whole-file arrays stay float32, as the audio is: five float64 copies
+    # of a 98-minute meeting came to 3.75 GB (#56). Each frame's FFT still
+    # works in float64.
+    left = np.zeros(padded, dtype="float32")
     left[:len(residual)] = residual
-    echo = np.zeros(padded)
+    echo = np.zeros(padded, dtype="float32")
     echo[:len(estimate)] = estimate
     reference = None
     if far is not None and path_gain > 0.0:
-        reference = np.zeros(padded)
+        reference = np.zeros(padded, dtype="float32")
         reference[:len(far)] = far
 
-    out = np.zeros(padded)
-    norm = np.zeros(padded)
+    out = np.zeros(padded, dtype="float32")
+    norm = np.zeros(padded, dtype="float32")
     previous = None
     for i in range(0, padded - frame + 1, hop):
         spectrum = np.fft.rfft(left[i:i + frame] * window)
