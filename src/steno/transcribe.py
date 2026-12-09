@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
 import wave
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -104,13 +103,19 @@ async def stream_speaker(  # noqa: PLR0913, PLR0917 - one capture pipeline confi
     wav: wave.Wave_write | None = None,
     keyterms: list[str] | None = None,
     persist: bool = True,
+    clock: CaptureClock | None = None,
 ) -> None:
     """Spawn parec on `source`, tee PCM into `wav` (when given) and Deepgram.
 
     With no `wav` this is display-only: the caller owns the file already and
-    only wants `Heard` events out of the socket.
+    only wants `Heard` events out of the socket. A `wav`'s audio is counted
+    on `clock` (the recording's, across reconnects).
     """
     api_key = os.environ["DEEPGRAM_API_KEY"]
+    # Only a capture that is kept is timed: the live view's alone drops
+    # nothing anyone keeps.
+    if wav is not None:
+        clock = clock or CaptureClock(speaker)
     parec = await spawn_parec(source)
     # A reconnect starts Deepgram's clock at zero again, but the WAV keeps
     # growing; everything it reports has to be measured from what is already
@@ -126,20 +131,17 @@ async def stream_speaker(  # noqa: PLR0913, PLR0917 - one capture pipeline confi
 
             async def feed() -> None:
                 assert parec.stdout is not None
-                # Only a capture that is kept is timed: the live view's
-                # alone drops nothing anyone keeps.
-                clock = CaptureClock(speaker) if wav is not None else None
                 try:
                     while True:
                         chunk = await parec.stdout.read(CHUNK_BYTES)
                         if not chunk:
                             return
-                        handed = time.monotonic()
+                        read_at = clock.read(chunk) if clock else 0.0
                         if wav is not None:
                             wav.writeframes(chunk)
                         await ws.send(chunk)
                         if clock is not None:
-                            clock.received(chunk, time.monotonic() - handed)
+                            clock.handed(read_at)
                 finally:
                     if clock is not None:
                         clock.report(ended=True)

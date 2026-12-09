@@ -23,7 +23,13 @@ from pathlib import Path
 from typing import IO
 
 from . import claude, config_dir, data_dir, model_default
-from .audio import capture_mic, default_sink_monitor, open_wav, record_only
+from .audio import (
+    CaptureClock,
+    capture_mic,
+    default_sink_monitor,
+    open_wav,
+    record_only,
+)
 from .brief import BRIEF_FILENAME, brief_for, load_brief, proper_nouns
 from .consent import ASK, consent_from_env
 from .detect import DEFAULT_ALLOW, END_GRACE_S, START_HOLD_S, watch_meetings
@@ -685,9 +691,10 @@ class Engine:
 
     async def _record_mic(self, source: str, wav) -> None:
         """Record the mic to disk, reopening parec if the device hiccups."""
+        clock = CaptureClock("you")
         while True:
             try:
-                await record_only(source, wav)
+                await record_only(source, wav, clock)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -695,10 +702,11 @@ class Engine:
             await asyncio.sleep(2)
 
     async def _stream_them(self, source: str, wav) -> None:
+        clock = CaptureClock("them")
         while True:
             try:
                 await stream_speaker("them", source, self.queue, wav,
-                                    keyterms=self._keyterms)
+                                    keyterms=self._keyterms, clock=clock)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

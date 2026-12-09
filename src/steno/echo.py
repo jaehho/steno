@@ -92,11 +92,13 @@ MAX_DELAY_S = 1.0
 # window counts only when its correlation peak stands TRACK_MIN_PEAK times
 # above the mean: there, wrong peaks stood 5 to 10 times above it and right
 # ones 30 and more. A median over TRACK_MEDIAN counted windows drops a lone
-# wrong one.
+# wrong one, and a change under TRACK_MIN_STEP_S is a lag between two samples
+# read one way and then the other, not a step: the steps there were 5.3 ms.
 TRACK_WINDOW_S = 4.0
 TRACK_HOP_S = 2.0
 TRACK_MIN_PEAK = 20.0
 TRACK_MEDIAN = 5
+TRACK_MIN_STEP_S = 0.001
 # The reference is aligned this far ahead of the measured lag, so that the
 # echo starts a little way into the filter: a lag measured a few samples
 # long, or a step to a shorter one, would otherwise ask the filter for a
@@ -226,10 +228,13 @@ def delay_track(mic, ref, rate: int) -> list[tuple[int, int]]:
             centres.append(start + window // 2)
             lags.append(lag)
     half = TRACK_MEDIAN // 2
+    min_step = TRACK_MIN_STEP_S * rate
     track: list[tuple[int, int]] = []
     for i in range(len(lags)):
-        steady = int(np.median(lags[max(0, i - half):i + half + 1]))
-        if track and track[-1][1] == steady:
+        # A lag one of the windows measured, not the mean of two at the ends.
+        near = sorted(lags[max(0, i - half):i + half + 1])
+        steady = near[(len(near) - 1) // 2]
+        if track and abs(track[-1][1] - steady) < min_step:
             continue
         # A change is taken to fall halfway between the windows that saw it.
         start = 0 if not track else (centres[i - 1] + centres[i]) // 2
@@ -240,6 +245,8 @@ def delay_track(mic, ref, rate: int) -> list[tuple[int, int]]:
 def typical_lag(track: Track, length: int) -> int:
     """The lag that holds for the middle sample, sorted by lag: the median
     over the file's length."""
+    if not track:
+        return 0
     ends = [start for start, _ in track[1:]] + [length]
     spans = sorted((lag, end - start) for (start, lag), end in zip(track, ends, strict=True))
     seen = 0
@@ -368,7 +375,7 @@ def align(ref, delay: int, length: int):
 
 def align_ahead(ref, delay: int | Track, rate: int, length: int):
     """As `align_track`, `ALIGN_MARGIN_S` ahead of `delay`."""
-    track = [(0, delay)] if isinstance(delay, int) else delay
+    track = (list(delay) or [(0, 0)]) if isinstance(delay, Sequence) else [(0, int(delay))]
     margin = int(ALIGN_MARGIN_S * rate)
     return align_track(ref, [(start, lag - margin) for start, lag in track], length)
 

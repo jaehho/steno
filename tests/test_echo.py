@@ -188,11 +188,16 @@ class TestCancelFile(unittest.TestCase):
         room[120], room[210], room[330] = 0.5, -0.2, 0.1
         mic = numpy.convolve(far, room)[:len(far)].astype("float32")
         step = 70 * rate
-        them = numpy.concatenate([far[:step], numpy.zeros(300, "float32"), far[step:]])
+        # Longer than ALIGN_MARGIN_S, which alone would absorb a shorter one.
+        gained = 800
+        them = numpy.concatenate([far[:step], numpy.zeros(gained, "float32"), far[step:]])
         mic_path = self.write("you.wav", mic)
 
+        track = echo.delay_track(mic, them, rate)
         result = echo.cancel_file(mic_path, self.write("them.wav", them), suppress=False)
 
+        self.assertEqual([lag for _start, lag in track], [120, 120 - gained])
+        self.assertLess(abs(track[1][0] - step), echo.TRACK_HOP_S * rate)
         self.assertAlmostEqual(result.delay_s, 120 / rate, places=4)
         with wave.open(str(playback.clean_path(mic_path))) as handle:
             cleaned = numpy.frombuffer(handle.readframes(handle.getnframes()), "<i2") / 32767
