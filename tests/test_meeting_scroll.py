@@ -11,15 +11,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from tests.test_sidebar_menu import ROOT, SCRUBBED, start_broadway
+from tests.test_sidebar_menu import ROOT, SCRUBBED, broadway_runtime, start_broadway
 
 
 class TestOnBroadway(unittest.TestCase):
     def test_search_jump_and_playback_follow_in_a_window_on_broadway(self):
-        with tempfile.TemporaryDirectory() as runtime:
+        with broadway_runtime() as runtime:
             server, number = start_broadway(runtime)
             if server is None:
                 self.skipTest("no gtk4-broadwayd to open windows on")
