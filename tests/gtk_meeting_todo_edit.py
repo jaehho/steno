@@ -572,6 +572,79 @@ class TestTheListName(TodoEditCase):
         )
 
 
+class TestSettingTheProject(TodoEditCase):
+    """Set project... moves your filed tasks to that project's list."""
+
+    def save(self, project: str | None) -> None:
+        self.page._save_project(self.page.current, project)
+        self.assertTrue(wait_for(lambda: bool(self.toasts)), "no toast")
+
+    def test_your_tasks_follow_the_project_to_its_list(self):
+        uid = self.local(SEND).uid
+        self.save("lab")
+        self.assertEqual(self.toasts, ["Project: lab · 2 task(s) → lab"])
+        self.assertEqual(self.task(uid)["list_name"], "lab")
+        self.assertTrue(wait_for(lambda: self.local(SEND).list_name == "lab"))
+        self.assertEqual(json.loads((self.dir / "meta.json").read_text())["project"], "lab")
+
+    def test_with_asst_silent_on_its_lists_nothing_moves(self):
+        """No answer is not "no such list": taken for one, every task
+        went to the inbox (#46)."""
+        uid = self.local(SEND).uid
+        before = self.task(uid)["list_name"]
+        self.asst.silence("lists")
+        self.save("lab")
+        self.assertEqual(self.toasts, [
+            "Project: lab · asst did not answer; your tasks stay where they are",
+        ])
+        self.assertEqual(self.task(uid)["list_name"], before)
+        self.assertEqual(self.local(SEND).list_name, before)
+        self.assertEqual(json.loads((self.dir / "meta.json").read_text())["project"], "lab")
+
+    def test_set_twice_quickly_the_last_one_wins(self):
+        """Each follow ran on a thread of its own, and the tasks ended in
+        whichever list asst answered for last: here, the first one."""
+        uid = self.local(SEND).uid
+        real = asstlink.fetch_list_names
+        asked: list[int] = []
+
+        def slow_first() -> list[str] | None:
+            asked.append(1)
+            if len(asked) == 1:
+                time.sleep(1.0)
+            return real()
+
+        with mock.patch.object(asstlink, "fetch_list_names", slow_first):
+            self.page._save_project(self.page.current, "lab")
+            self.page._save_project(self.page.current, "thesis")
+            self.assertEqual(join_threads_since(self._threads), [])
+        self.assertEqual(self.task(uid)["list_name"], "thesis")
+        self.assertEqual(self.local(SEND).list_name, "thesis")
+        self.assertEqual(self.toasts, ["Project: thesis · 2 task(s) → thesis"])
+
+    def test_a_meeting_deleted_while_following_stays_deleted(self):
+        real = asstlink.move_todos
+        moved_in_asst = threading.Event()
+        go_on = threading.Event()
+
+        def held(uids: list[str], list_name: str | None) -> int:
+            n = real(uids, list_name)
+            moved_in_asst.set()
+            go_on.wait(10)
+            return n
+
+        with mock.patch.object(asstlink, "move_todos", held):
+            self.page._save_project(self.page.current, "lab")
+            self.assertTrue(moved_in_asst.wait(10))
+            self.page._delete(self.page.current)
+            self.assertFalse(self.dir.exists())
+            go_on.set()
+            self.assertEqual(join_threads_since(self._threads), [])
+        settle()
+        self.assertFalse(self.dir.exists())
+        self.assertEqual([t for t in self.toasts if t.startswith("Project")], [])
+
+
 class TestMoving(TodoEditCase):
     def pick(self, name: str):
         asked: list[tuple] = []
