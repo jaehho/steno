@@ -601,6 +601,49 @@ class TestSettingTheProject(TodoEditCase):
         self.assertEqual(self.local(SEND).list_name, before)
         self.assertEqual(json.loads((self.dir / "meta.json").read_text())["project"], "lab")
 
+    def test_set_twice_quickly_the_last_one_wins(self):
+        """Each follow ran on a thread of its own, and the tasks ended in
+        whichever list asst answered for last: here, the first one."""
+        uid = self.local(SEND).uid
+        real = asstlink.fetch_list_names
+        asked: list[int] = []
+
+        def slow_first() -> list[str] | None:
+            asked.append(1)
+            if len(asked) == 1:
+                time.sleep(1.0)
+            return real()
+
+        with mock.patch.object(asstlink, "fetch_list_names", slow_first):
+            self.page._save_project(self.page.current, "lab")
+            self.page._save_project(self.page.current, "thesis")
+            self.assertEqual(join_threads_since(self._threads), [])
+        self.assertEqual(self.task(uid)["list_name"], "thesis")
+        self.assertEqual(self.local(SEND).list_name, "thesis")
+        self.assertEqual(self.toasts, ["Project: thesis · 2 task(s) → thesis"])
+
+    def test_a_meeting_deleted_while_following_stays_deleted(self):
+        real = asstlink.move_todos
+        moved_in_asst = threading.Event()
+        go_on = threading.Event()
+
+        def held(uids: list[str], list_name: str | None) -> int:
+            n = real(uids, list_name)
+            moved_in_asst.set()
+            go_on.wait(10)
+            return n
+
+        with mock.patch.object(asstlink, "move_todos", held):
+            self.page._save_project(self.page.current, "lab")
+            self.assertTrue(moved_in_asst.wait(10))
+            self.page._delete(self.page.current)
+            self.assertFalse(self.dir.exists())
+            go_on.set()
+            self.assertEqual(join_threads_since(self._threads), [])
+        settle()
+        self.assertFalse(self.dir.exists())
+        self.assertEqual([t for t in self.toasts if t.startswith("Project")], [])
+
 
 class TestMoving(TodoEditCase):
     def pick(self, name: str):

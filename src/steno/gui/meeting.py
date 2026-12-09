@@ -70,6 +70,7 @@ from ..speakers import tag as speaker_tag
 from ..summarize import (
     list_projects,
     load_meta,
+    load_project,
     load_records,
     load_title,
     projects_root,
@@ -153,6 +154,7 @@ class MeetingPage(Gtk.Box):
         # Threads taking tasks out of asst or putting them back. The app
         # waits for them when it quits.
         self.asst_workers: list[threading.Thread] = []
+        self._following = threading.Lock()
         self._asst_watch: int | None = None
         self._asst_bus = None
         self.current: Session | None = None
@@ -1736,7 +1738,13 @@ class MeetingPage(Gtk.Box):
         self._on_session_changed(s)
 
         def follow(_s: Session) -> None:
-            moved, where = follow_project(s.dir, project)
+            # One follow at a time, and only for the project still set:
+            # setting two in quick succession left the tasks in whichever
+            # list asst answered for last, often the first.
+            with self._following:
+                if load_project(s.dir) != project:
+                    return
+                moved, where = follow_project(s.dir, project)
             GLib.idle_add(self._project_followed, s, project, moved, where)
 
         self._in_asst_thread(follow, s)
@@ -1744,6 +1752,8 @@ class MeetingPage(Gtk.Box):
     def _project_followed(
         self, s: Session, project: str | None, moved: int | None, where: str
     ) -> bool:
+        if not s.dir.is_dir() or load_project(s.dir) != project:
+            return GLib.SOURCE_REMOVE
         if moved and self.current is not None and self.current.dir == s.dir:
             self._load_todos(s, load_todos(s.dir))
         said = f"Project: {project}" if project else "Project cleared"

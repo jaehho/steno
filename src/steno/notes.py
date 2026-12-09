@@ -1002,17 +1002,25 @@ def move_with_asst(session_dir: Path, todos: list[Todo], list_name: str | None) 
         return 0
     moved = asstlink.move_todos(uids, list_name)
     if moved:
-        # Only yours moved: a promise of theirs stays in Waiting.
+        to = list_name or "Inbox"
+        sent = set(uids)
+
+        # Only yours moved: a promise of theirs stays in Waiting. Writing
+        # only on a change keeps a move that ends after the meeting was
+        # deleted from making its folder again.
         def relist(current: list[Todo]) -> bool:
-            for t in current:
-                if t.uid and t.owner == "you":
-                    t.list_name = list_name or "Inbox"
-            return True
+            changed = [
+                t for t in current
+                if t.uid in sent and t.owner == "you" and t.list_name != to
+            ]
+            for t in changed:
+                t.list_name = to
+            return bool(changed)
 
         _edit(session_dir, relist)
         for t in todos:
-            if t.uid and t.owner == "you":
-                t.list_name = list_name or "Inbox"
+            if t.uid in sent:
+                t.list_name = to
     return moved
 
 
