@@ -3,11 +3,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
+import time
 import wave
+from collections.abc import Callable
 from pathlib import Path
+
+log = logging.getLogger("steno.capture")
 
 SAMPLE_RATE = 16000
 CHUNK_BYTES = 3200  # 100ms @ 16kHz s16le mono
+BYTES_PER_SECOND = SAMPLE_RATE * 2
+# A capture's audio against the clock, logged once a minute while it runs
+# and when it ends. One that falls behind lost samples between PipeWire and
+# us, and the longest wait to hand a chunk on in that minute says whether
+# we were late to read it (#38: a far track lost about 0.6 s in a call's
+# first minutes, and it is read by the loop that also sends to Deepgram).
+CAPTURE_LOG_EVERY_S = 60.0
 
 # Tags our own capture streams so meeting detection never sees itself.
 CLIENT_NAME = "steno"
@@ -45,17 +57,54 @@ async def stop_parec(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
 
 
-async def record_only(source: str, wav: wave.Wave_write) -> None:
+class CaptureClock:
+    """One capture's audio counted against the clock, for the log."""
+
+    def __init__(self, track: str,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.track = track
+        self.clock = clock
+        self.started = self.logged = clock()
+        self.bytes = 0
+        self.longest_wait = 0.0
+
+    def received(self, chunk: bytes, waited_s: float) -> None:
+        """Count `chunk`, which took `waited_s` to hand on."""
+        self.bytes += len(chunk)
+        self.longest_wait = max(self.longest_wait, waited_s)
+        if self.clock() - self.logged >= CAPTURE_LOG_EVERY_S:
+            self.report()
+
+    def report(self, *, ended: bool = False) -> None:
+        now = self.clock()
+        elapsed = now - self.started
+        audio = self.bytes / BYTES_PER_SECOND
+        log.info(
+            "capture %s%s: %.2f s of audio in %.2f s, %.3f s behind; "
+            "longest hand-on %.3f s",
+            self.track, " ended" if ended else "", audio, elapsed,
+            elapsed - audio, self.longest_wait,
+        )
+        self.logged = now
+        self.longest_wait = 0.0
+
+
+async def record_only(source: str, wav: wave.Wave_write,
+                      track: str = "you") -> None:
     """Capture `source` straight to `wav` with no transcription."""
     proc = await spawn_parec(source)
+    clock = CaptureClock(track)
     try:
         assert proc.stdout is not None
         while True:
             chunk = await proc.stdout.read(CHUNK_BYTES)
             if not chunk:
                 return
+            handed = time.monotonic()
             wav.writeframes(chunk)
+            clock.received(chunk, time.monotonic() - handed)
     finally:
+        clock.report(ended=True)
         await stop_parec(proc)
 
 

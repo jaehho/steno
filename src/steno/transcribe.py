@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import wave
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 import httpx
 import websockets
 
-from .audio import CHUNK_BYTES, SAMPLE_RATE, spawn_parec, stop_parec
+from .audio import CHUNK_BYTES, SAMPLE_RATE, CaptureClock, spawn_parec, stop_parec
 from .localasr import config_from_env, transcribe_file_local
 
 # Deepgram closes an idle socket after ~10s of silence, and a meeting where
@@ -125,13 +126,23 @@ async def stream_speaker(  # noqa: PLR0913, PLR0917 - one capture pipeline confi
 
             async def feed() -> None:
                 assert parec.stdout is not None
-                while True:
-                    chunk = await parec.stdout.read(CHUNK_BYTES)
-                    if not chunk:
-                        return
-                    if wav is not None:
-                        wav.writeframes(chunk)
-                    await ws.send(chunk)
+                # Only a capture that is kept is timed: the live view's
+                # alone drops nothing anyone keeps.
+                clock = CaptureClock(speaker) if wav is not None else None
+                try:
+                    while True:
+                        chunk = await parec.stdout.read(CHUNK_BYTES)
+                        if not chunk:
+                            return
+                        handed = time.monotonic()
+                        if wav is not None:
+                            wav.writeframes(chunk)
+                        await ws.send(chunk)
+                        if clock is not None:
+                            clock.received(chunk, time.monotonic() - handed)
+                finally:
+                    if clock is not None:
+                        clock.report(ended=True)
 
             async def keepalive() -> None:
                 while True:
