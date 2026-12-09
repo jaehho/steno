@@ -301,13 +301,16 @@ def cmd_autostart(args: argparse.Namespace) -> None:
     wants_tree = args.shadow or autostart.is_shadow_enabled()
     tree = _test_build_tree() if wants_tree else ""
     if args.state == "on":
-        autostart.enable()
-        if args.shadow:
+        # A compositor line that starts it counts as on, and an entry beside
+        # it would start a second wherever the session reads entries too.
+        if compositor is None:
+            autostart.enable()
+        if args.shadow and shadow_line is None:
             autostart.enable_shadow(tree)
             if tree:
                 print(f"the shadow runs this test build, {tree}, through "
-                      "STENO_SRC; once #46 step 1 is merged, turn it on "
-                      "again from the installed steno")
+                      "STENO_SRC; turn it on again from the installed steno "
+                      "to run that instead")
     elif args.state == "off":
         if args.shadow:
             autostart.disable_shadow()

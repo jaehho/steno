@@ -10,8 +10,8 @@ While #46 step 1 lasts, a second entry can start the shadow listener
 meetings. It is opt-in (`steno autostart on --shadow`), and turning start at
 login off removes it with the other: a shadow beside no window has nothing to
 compare. Turned on from a test build, the entry runs that build's tree
-through the launcher's `STENO_SRC`: the installed checkout has no
-`steno listen` until #46 step 1 is merged.
+through the launcher's `STENO_SRC`. A compositor line that starts either
+counts as on, and no entry is written beside it.
 
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
