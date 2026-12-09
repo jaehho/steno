@@ -250,14 +250,14 @@ class App(Adw.Application):
         else:
             try:
                 if want:
-                    autostart.enable()
+                    autostart.turn_on()
                 else:
                     autostart.disable()
             except OSError as exc:
                 message = f"Couldn't change the autostart entry: {exc.strerror}"
                 want = autostart.is_enabled()
             else:
-                if want and not autostart.session_reads_autostart():
+                if want and compositor is None and not autostart.session_reads_autostart():
                     message = (
                         "This session may not run autostart entries; "
                         f"start `{autostart.listener_command()}` from its config"

@@ -165,6 +165,24 @@ class TestShadowAtLogin(AutostartCase):
         self.assertTrue(autostart.user_entry().is_file())
         self.assertTrue(autostart.shadow_entry().is_file())
 
+    def test_on_writes_no_entry_beside_a_compositor_line(self):
+        self.hypr('hl.exec_cmd("steno gui --background")\n'
+                  'hl.exec_cmd("steno listen --shadow")')
+        said = self.steno("autostart", "on", "--shadow")
+        self.assertEqual(
+            said, "start at login: on\nshadow listener at login: on\n"
+        )
+        self.assertFalse(autostart.user_entry().exists())
+        self.assertFalse(autostart.shadow_entry().exists())
+
+    def test_on_beside_a_compositor_line_takes_away_an_earlier_entry(self):
+        self.steno("autostart", "on", "--shadow")
+        self.hypr('hl.exec_cmd("steno gui --background")\n'
+                  'hl.exec_cmd("steno listen --shadow")')
+        self.steno("autostart", "on", "--shadow")
+        self.assertFalse(autostart.user_entry().exists())
+        self.assertFalse(autostart.shadow_entry().exists())
+
     def test_off_with_shadow_keeps_the_listener(self):
         self.steno("autostart", "on", "--shadow")
         said = self.steno("autostart", "off", "--shadow")
@@ -191,8 +209,8 @@ class TestShadowAtLogin(AutostartCase):
         self.assertNotIn("STENO_SRC", self.shadow_exec())
 
     def test_a_test_build_starts_its_own_tree(self):
-        """The launcher alone runs the installed checkout, which has no
-        `steno listen` until #46 step 1 is merged."""
+        """The launcher alone runs the installed checkout, not the build
+        being tried."""
         said = self.steno(
             "autostart", "on", "--shadow", source=TEST_BUILD,
             reads_autostart=False,

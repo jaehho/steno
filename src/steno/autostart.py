@@ -10,8 +10,8 @@ While #46 step 1 lasts, a second entry can start the shadow listener
 meetings. It is opt-in (`steno autostart on --shadow`), and turning start at
 login off removes it with the other: a shadow beside no window has nothing to
 compare. Turned on from a test build, the entry runs that build's tree
-through the launcher's `STENO_SRC`: the installed checkout has no
-`steno listen` until #46 step 1 is merged.
+through the launcher's `STENO_SRC`. A compositor line that starts either
+counts as on, and no entry is written beside it.
 
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
@@ -166,8 +166,30 @@ def enable_shadow(tree: str = "") -> None:
     path.write_text(shadow_entry_text(tree))
 
 
-def disable() -> None:
-    """Start nothing at login: the listener, and the shadow beside it."""
+def turn_on() -> Path | None:
+    """Start the listener at login once: by the compositor line that starts
+    it, when there is one (its config is returned), else by the user's
+    entry. An entry beside the line would start a second wherever the
+    session reads entries too, so one written before goes."""
+    compositor = started_by_compositor()
+    if compositor is None:
+        enable()
+    else:
+        _no_entry()
+    return compositor
+
+
+def turn_on_shadow(tree: str = "") -> Path | None:
+    """`turn_on` for the shadow listener; `tree` as for `enable_shadow`."""
+    line = started_by_compositor(SHADOW_MARK)
+    if line is None:
+        enable_shadow(tree)
+    else:
+        disable_shadow()
+    return line
+
+
+def _no_entry() -> None:
     path = user_entry()
     if SYSTEM_ENTRY.is_file():
         # An older package installed one for everyone; only a user entry marked
@@ -176,6 +198,11 @@ def disable() -> None:
         path.write_text(entry_text(hidden=True))
     else:
         path.unlink(missing_ok=True)
+
+
+def disable() -> None:
+    """Start nothing at login: the listener, and the shadow beside it."""
+    _no_entry()
     disable_shadow()
 
 
