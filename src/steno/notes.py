@@ -873,7 +873,9 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
     The comparison is made against todos.json as it is after the (slow)
     fetch, so a tick made while this ran is a dirty row, not a lost one,
     and a row moved to another list meanwhile keeps the list it was
-    moved to: what asst said was read before the move.
+    moved to: what asst said was read before the move. Likewise a row
+    given new words, or a new owner, that may have reached asst after it
+    was read keeps them.
     """
     todos = flush_asst(session_dir, todos)
     if not asstlink.available():
@@ -887,6 +889,14 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
     # here during it (Move to list, a project change) was moved after
     # asst was read; the next pull reads the move back from asst.
     listed = {t.uid: t.list_name for t in before if t.uid}
+    # Each filed row's title in asst, as far as steno knows, before the
+    # fetch. New words (a re-summarize, an Edit, a change of hands) can
+    # reach asst during the fetch and lose their `retitle` before this
+    # reconciles; the title read before them would then come back as one
+    # changed in asst (#49). So a row called otherwise now, or still owed
+    # its new words before the fetch, does not take the title read; the
+    # next pull compares again.
+    titled = {t.uid: asst_title(t) for t in before if t.uid and not t.retitle}
     remote = asstlink.fetch_session(session_dir)
     if remote is None:
         return load_todos(session_dir)
@@ -926,13 +936,15 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
             list_name = str(hit.get("list") or t.list_name)
             if listed.get(t.uid, t.list_name) != t.list_name:
                 list_name = t.list_name  # moved here during the fetch
+            reworded = titled.get(t.uid) != asst_title(t)
             if t.done != done or t.uid != uid or t.list_name != list_name:
                 t.done = done
                 t.done_at = time.time() if done else None
                 t.uid = uid
                 t.list_name = list_name
                 changed = True
-            changed |= _adopt_title(t, str(hit.get("title") or ""), current)
+            if not reworded:
+                changed |= _adopt_title(t, str(hit.get("title") or ""), current)
             kept.append(t)
         current[:] = kept
         return changed

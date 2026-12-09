@@ -14,12 +14,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from steno import asstlink
+from steno import asstlink, notes
+from steno.asstlink import fetch_session
 from steno.notes import (
     add_todo_row,
     deliver_remove,
     deliver_title,
     file_with_asst,
+    flush_asst,
     load_todos,
     move_todo,
     pull_todos,
@@ -315,6 +317,94 @@ class TestMovingDuringAPull(EditCase):
         self.asst.move(self.row(SEND).uid, "lab")
         pull_todos(self.dir)
         self.assertEqual(self.row(SEND).list_name, "lab")
+
+
+class TestRewordingDuringAPull(EditCase):
+    """A pull reads asst, waits, then writes what it read. New words a
+    row is given meanwhile, which may reach asst after the read, are
+    newer than the title the pull read (#49)."""
+
+    NEW_WORDS = "Send the Q3 usage figures by Friday"
+
+    def pull(self, *, before_read=None, during_read=None) -> None:
+        """Pull, with `before_read` run after the pull has sent asst what
+        it owed and before it reads asst, and `during_read` while the
+        read is held."""
+        def flush_then(session_dir: Path, todos=None) -> list:
+            out = flush_asst(session_dir, todos)
+            if before_read is not None:
+                before_read()
+            return out
+
+        def fetch_then(session_dir: Path) -> dict | None:
+            read = fetch_session(session_dir)
+            if during_read is not None:
+                during_read()
+            return read
+
+        with mock.patch.object(
+            notes, "flush_asst", side_effect=flush_then
+        ), mock.patch.object(
+            asstlink, "fetch_session", side_effect=fetch_then
+        ):
+            pull_todos(self.dir)
+
+    def summary_again(self, *, file: bool = True) -> None:
+        sync_todos(
+            self.dir, SUMMARY.replace("Send the", "Send the Q3"), file=file
+        )
+
+    def words_of(self, uid: str) -> tuple[str, bool]:
+        (row,) = [t for t in load_todos(self.dir) if t.uid == uid]
+        return row.text, row.edited
+
+    def test_the_words_of_a_summary_again_stay_and_are_not_an_edit(self):
+        uid = self.row(SEND).uid
+        self.pull(during_read=self.summary_again)
+        self.assertEqual(self.words_of(uid), (self.NEW_WORDS, False))
+        (task,) = [t for t in self.asst.tasks() if t["id"] == uid]
+        self.assertEqual(task["title"], self.NEW_WORDS)
+
+    def test_words_saved_before_the_read_and_sent_during_it_stay(self):
+        """A summary lands in two steps, the words saved and then sent;
+        the read can fall between them."""
+        uid = self.row(SEND).uid
+        self.pull(
+            before_read=lambda: self.summary_again(file=False),
+            during_read=lambda: flush_asst(self.dir),
+        )
+        self.assertEqual(self.words_of(uid), (self.NEW_WORDS, False))
+
+    def test_words_edited_by_hand_stay(self):
+        uid = self.row(SEND).uid
+        self.pull(during_read=lambda: (
+            rename_todo(self.dir, SEND, self.NEW_WORDS),
+            deliver_title(self.dir, uid, self.NEW_WORDS),
+        ))
+        self.assertEqual(self.words_of(uid), (self.NEW_WORDS, True))
+
+    def test_a_promise_of_theirs_that_becomes_yours_loses_waiting_on_them(self):
+        """asst called it "Waiting on them: ..." when the pull read it."""
+        self.asst.lists = ("thesis", "lab", asstlink.WAITING_LIST)
+        file_with_asst(self.dir, load_todos(self.dir))
+        uid = self.row(THEIRS).uid
+        self.assertTrue(uid)
+        yours = SUMMARY.replace("\n\n**Them**\n", "\n")
+        self.pull(during_read=lambda: sync_todos(self.dir, yours))
+        self.assertEqual(
+            self.words_of(uid), ("Revised quote next week", False)
+        )
+
+    def test_the_next_pull_takes_a_title_changed_in_asst_again(self):
+        """Only that pull's title is older than the new words; one the
+        user gives the task in asst after it is still taken."""
+        uid = self.row(SEND).uid
+        self.pull(during_read=self.summary_again)
+        self.asst.retitle(uid, "Send Alice the Q3 usage figures")
+        pull_todos(self.dir)
+        self.assertEqual(
+            self.words_of(uid), ("Send Alice the Q3 usage figures", True)
+        )
 
 
 class TestOpening(EditCase):
