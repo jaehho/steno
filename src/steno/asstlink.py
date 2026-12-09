@@ -180,6 +180,12 @@ def target_list(session_dir: Path, project: str | None = None) -> str | None:
             session_dir.name, project,
         )
         return None
+    return match_list(project, names)
+
+
+def match_list(project: str, names: list[str]) -> str | None:
+    """The one of asst's list `names` for `project`: its own name, or the
+    only one it begins, ignoring case, as asst itself accepts; else None."""
     if project in names:
         return project
     low = project.lower()

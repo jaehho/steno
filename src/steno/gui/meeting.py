@@ -41,10 +41,10 @@ from ..notes import (
     drop_open_todos,
     ensure_todos,
     file_with_asst,
+    follow_project,
     forget_asst,
     load_todos,
     move_todo,
-    move_with_asst,
     pull_todos,
     remove_todo,
     rename_todo,
@@ -1723,23 +1723,36 @@ class MeetingPage(Gtk.Box):
             if response != "save":
                 return
             index = choice.get_selected()
-            project = names[index - 1] if index >= 1 else None
-            save_project(s.dir, project)
-            s.project = project
-            todos = ensure_todos(s.dir)
-            list_name = asstlink.target_list(s.dir, project)
-            moved = move_with_asst(s.dir, todos, list_name)
-            if moved:
-                self._load_todos(s, todos)
-            self._on_session_changed(s)
-            where = list_name or "Inbox"
-            base = f"Project: {project}" if project else "Project cleared"
-            if moved:
-                base = f"{base} · {moved} task(s) → {where}"
-            self._toast(base)
+            self._save_project(s, names[index - 1] if index >= 1 else None)
 
         dialog.connect("response", on_response)
         dialog.present(self)
+
+    def _save_project(self, s: Session, project: str | None) -> None:
+        """Save the project here at once, and follow it into asst on a
+        thread of its own: asst can take seconds."""
+        save_project(s.dir, project)
+        s.project = project
+        self._on_session_changed(s)
+
+        def follow(_s: Session) -> None:
+            moved, where = follow_project(s.dir, project)
+            GLib.idle_add(self._project_followed, s, project, moved, where)
+
+        self._in_asst_thread(follow, s)
+
+    def _project_followed(
+        self, s: Session, project: str | None, moved: int | None, where: str
+    ) -> bool:
+        if moved and self.current is not None and self.current.dir == s.dir:
+            self._load_todos(s, load_todos(s.dir))
+        said = f"Project: {project}" if project else "Project cleared"
+        if moved is None:
+            said = f"{said} · asst did not answer; your tasks stay where they are"
+        elif moved:
+            said = f"{said} · {moved} task(s) → {where}"
+        self._toast(said)
+        return GLib.SOURCE_REMOVE
 
     def _dialog(self, heading: str, body: str, confirm: str, on_confirm,
                 destructive: bool = True) -> None:

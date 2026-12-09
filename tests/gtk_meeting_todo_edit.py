@@ -572,6 +572,36 @@ class TestTheListName(TodoEditCase):
         )
 
 
+class TestSettingTheProject(TodoEditCase):
+    """Set project... moves your filed tasks to that project's list."""
+
+    def save(self, project: str | None) -> None:
+        self.page._save_project(self.page.current, project)
+        self.assertTrue(wait_for(lambda: bool(self.toasts)), "no toast")
+
+    def test_your_tasks_follow_the_project_to_its_list(self):
+        uid = self.local(SEND).uid
+        self.save("lab")
+        self.assertEqual(self.toasts, ["Project: lab · 2 task(s) → lab"])
+        self.assertEqual(self.task(uid)["list_name"], "lab")
+        self.assertTrue(wait_for(lambda: self.local(SEND).list_name == "lab"))
+        self.assertEqual(json.loads((self.dir / "meta.json").read_text())["project"], "lab")
+
+    def test_with_asst_silent_on_its_lists_nothing_moves(self):
+        """No answer is not "no such list": taken for one, every task
+        went to the inbox (#46)."""
+        uid = self.local(SEND).uid
+        before = self.task(uid)["list_name"]
+        self.asst.silence("lists")
+        self.save("lab")
+        self.assertEqual(self.toasts, [
+            "Project: lab · asst did not answer; your tasks stay where they are",
+        ])
+        self.assertEqual(self.task(uid)["list_name"], before)
+        self.assertEqual(self.local(SEND).list_name, before)
+        self.assertEqual(json.loads((self.dir / "meta.json").read_text())["project"], "lab")
+
+
 class TestMoving(TodoEditCase):
     def pick(self, name: str):
         asked: list[tuple] = []

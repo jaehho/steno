@@ -971,6 +971,25 @@ def _adopt_title(row: Todo, title: str, rows: Sequence[Todo]) -> bool:
     return True
 
 
+def follow_project(session_dir: Path, project: str | None) -> tuple[int | None, str]:
+    """Move your filed tasks to the asst list for `project`, the inbox
+    when it has none or there is no project. Returns how many moved and
+    to which list; None moved when asst gave no answer for its lists,
+    and then nothing moves: taken for having no such list, every task
+    would go to the inbox."""
+    todos = ensure_todos(session_dir)
+    list_name = None
+    if project and asstlink.available():
+        names = asstlink.fetch_list_names()
+        if names is None:
+            log.warning("%s: asst did not answer for its lists; your tasks "
+                        "stay where they are, not moved to %s",
+                        session_dir.name, project)
+            return None, ""
+        list_name = asstlink.match_list(project, names)
+    return move_with_asst(session_dir, todos, list_name), list_name or "Inbox"
+
+
 def move_with_asst(session_dir: Path, todos: list[Todo], list_name: str | None) -> int:
     """Follow a project change into asst. Returns how many tasks moved."""
     if not asstlink.available():
