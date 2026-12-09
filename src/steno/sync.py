@@ -18,11 +18,11 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,6 +34,8 @@ from .kept import has_marker, waits
 from .retention import AUDIO_FILES, delete_session
 from .state import read_state
 from .summarize import iter_sessions, sessions_root
+
+log = logging.getLogger("steno.sync")
 
 REMOTE_ENV = "STENO_SYNC_REMOTE"
 AUDIO_DAYS_ENV = "STENO_SYNC_AUDIO_DAYS"
@@ -66,10 +68,13 @@ CONFLICT_MARK = ".conflict-"
 HELD_SHARE = 4
 MIN_HELD = 2
 
-# Rounds that end so are failing; once every round has failed for a day,
-# the person is told, once (`failing_news`).
+# Rounds that end so are failing. Once every round has failed for a day,
+# and for at least an hour of the app's rounds, so a laptop that slept
+# offline is not news the moment it wakes, the person is told, once a
+# streak (`failing_news`).
 FAILED = ("unreachable", "error")
 FAILING_TOLD_AFTER_S = SECONDS_PER_DAY
+FAILING_TOLD_AFTER_ROUNDS = 6
 
 LIST_FLAGS = ("--retries", "1", "--contimeout", "10s", "--timeout", "30s")
 MOVE_FLAGS = ("--retries", "2", "--contimeout", "30s", "--timeout", "5m",
@@ -417,11 +422,11 @@ def order_actions(actions: list[Action]) -> list[Action]:
 
 # ------------------------------------------------------------------- the shell
 
-def _rclone(args: list[str], *flags: str) -> str:
+def _rclone(args: list[str], *flags: str, stdin: str | None = None) -> str:
     try:
         done = subprocess.run(
             ["rclone", *args, *flags], capture_output=True, text=True,
-            timeout=RCLONE_TIMEOUT_S, check=False,
+            input=stdin, timeout=RCLONE_TIMEOUT_S, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SyncError(str(exc)) from exc
@@ -492,20 +497,25 @@ def hashed_by_download(target_root: str,
         known.update(fetched)
     after = {name: [*listed, known[name]] for name, listed in unhashed.items()}
     if after != before:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = path.with_suffix(".tmp")
-        scratch.write_text(json.dumps(after, indent=2) + "\n")
-        scratch.replace(path)
+        # Only a saving: a cache that cannot be written is downloaded again.
+        # `steno fetch` takes no lock, hence a scratch file of this process.
+        scratch = path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            scratch.write_text(json.dumps(after, indent=2) + "\n")
+            scratch.replace(path)
+        except OSError:
+            log.warning("sync: could not save %s", path, exc_info=True)
+            scratch.unlink(missing_ok=True)
     return {name: known[name] for name in unhashed}
 
 
 def sha1_by_download(target_root: str, paths: list[str]) -> dict[str, str]:
     """`paths` under `target_root`, downloaded and hashed by rclone."""
-    with tempfile.NamedTemporaryFile("w", suffix=".txt") as listing:
-        listing.write("".join(f"{name}\n" for name in paths))
-        listing.flush()
-        out = _rclone(["hashsum", "sha1", "--download", "--files-from",
-                       listing.name, target_root], *LIST_FLAGS)
+    # Raw, because `--files-from` strips the spaces a name may end in.
+    out = _rclone(["hashsum", "sha1", "--download", "--files-from-raw", "-",
+                   target_root], *LIST_FLAGS,
+                  stdin="".join(f"{name}\n" for name in paths))
     sums: dict[str, str] = {}
     for line in out.splitlines():
         digest, _, name = line.partition("  ")
@@ -715,22 +725,27 @@ def _last(result: Result, now: float) -> dict:
     last = {"at": now, "status": result.status, "detail": result.detail}
     if result.status in FAILED:
         before = load_last()
-        streak = before.get("status") in FAILED and before.get("failing_since")
-        last["failing_since"] = streak or now
+        streak = before.get("status") in FAILED and "failing_since" in before
+        since = before["failing_since"] if streak else now
+        rounds = before.get("failing_rounds", 1) + 1 if streak else 1
+        last |= {
+            "failing_since": since,
+            "failing_rounds": rounds,
+            # Kept once set, so a clock set back cannot tell a streak twice.
+            "failing_told": bool(streak and before.get("failing_told")) or (
+                now - since >= FAILING_TOLD_AFTER_S
+                and rounds >= FAILING_TOLD_AFTER_ROUNDS),
+        }
     return last
 
 
 def failing_news(before: dict, after: dict) -> str | None:
-    """What to tell when every round has failed for a day, from how the
-    last round ended before this one and after it; None but in the first
-    round to find the failing that old."""
-    since = after.get("failing_since")
-    if since is None or after["at"] - since < FAILING_TOLD_AFTER_S:
+    """What to tell of a failing sync, from how the last round ended
+    before this one and after it: a line in the round that makes the
+    streak `failing_told`, else None."""
+    if not after.get("failing_told") or before.get("failing_told"):
         return None
-    if (before.get("failing_since") == since
-            and before["at"] - since >= FAILING_TOLD_AFTER_S):
-        return None
-    day = datetime.fromtimestamp(since).strftime("%a %d %b, %H:%M")
+    day = datetime.fromtimestamp(after["failing_since"]).strftime("%a %d %b, %H:%M")
     return f"Every round since {day} has failed: {after['detail']}"
 
 

@@ -469,9 +469,12 @@ def _say_sync(result: meeting_sync.Result, dry_run: bool) -> None:
 def cmd_sync(args: argparse.Namespace) -> None:
     """Reconcile this device's meetings with STENO_SYNC_REMOTE."""
     load_dotenv(config_dir() / ".env")
+    before = meeting_sync.load_last()
     result = meeting_sync.sync(
         dry_run=args.dry_run, allow_deletes=args.allow_deletes
     )
+    if news := meeting_sync.failing_news(before, meeting_sync.load_last()):
+        print(news)
     if result.status == "off":
         print(f"sync is off: set {meeting_sync.REMOTE_ENV} in "
               "~/.config/steno/.env (an rclone remote and folder)")
