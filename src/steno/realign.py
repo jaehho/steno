@@ -166,15 +166,22 @@ async def realign_session(
 
 
 def _set_names_aside(session_dir: Path) -> Path | None:
-    """Move speakers.json out of the way: this pass numbered the voices
-    afresh, and an old name on a renumbered voice is a wrong name. The
-    next summary learns them again; the old map stays beside it."""
+    """Empty speakers.json: this pass numbered the voices afresh, and an
+    old name on a renumbered voice is a wrong name. The next summary
+    learns them again; the old map stays beside it, from the first
+    realign, as the transcript's does.
+
+    Emptied, not removed: sync restores a file missing on one side from
+    the other (#39), and brought the old map back over the new numbers.
+    """
     source = session_dir / NAMES_FILENAME
     if not source.is_file():
         return None
     aside = source.with_name("speakers.before-realign.json")
     with contextlib.suppress(OSError):
-        source.replace(aside)
+        if not aside.exists():
+            shutil.copy2(source, aside)
+        source.write_text("{}\n")
         return aside
     return None
 
