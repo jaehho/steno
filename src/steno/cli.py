@@ -301,16 +301,12 @@ def cmd_autostart(args: argparse.Namespace) -> None:
     wants_tree = args.shadow or autostart.is_shadow_enabled()
     tree = _test_build_tree() if wants_tree else ""
     if args.state == "on":
-        # A compositor line that starts it counts as on, and an entry beside
-        # it would start a second wherever the session reads entries too.
-        if compositor is None:
-            autostart.enable()
-        if args.shadow and shadow_line is None:
-            autostart.enable_shadow(tree)
-            if tree:
-                print(f"the shadow runs this test build, {tree}, through "
-                      "STENO_SRC; turn it on again from the installed steno "
-                      "to run that instead")
+        autostart.turn_on()
+        started_by_entry = args.shadow and autostart.turn_on_shadow(tree) is None
+        if started_by_entry and tree:
+            print(f"the shadow runs this test build, {tree}, through "
+                  "STENO_SRC; turn it on again from the installed steno "
+                  "to run that instead")
     elif args.state == "off":
         if args.shadow:
             autostart.disable_shadow()
@@ -342,10 +338,8 @@ def cmd_autostart(args: argparse.Namespace) -> None:
 
 def _test_build_tree() -> str:
     """The tree this steno runs from when it is a test build, "" for
-    the installed checkout on main. The launcher alone runs the
-    installed one, which has no `steno listen` before #46 step 1 is
-    merged, so a shadow started at login from a test build has to name
-    its tree."""
+    the installed checkout on main, which the launcher alone runs: a
+    shadow started at login from a test build has to name its tree."""
     from . import livesrc  # noqa: PLC0415  # only autostart --shadow asks
 
     source = livesrc.describe_running(

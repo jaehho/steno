@@ -175,6 +175,14 @@ class TestShadowAtLogin(AutostartCase):
         self.assertFalse(autostart.user_entry().exists())
         self.assertFalse(autostart.shadow_entry().exists())
 
+    def test_on_beside_a_compositor_line_takes_away_an_earlier_entry(self):
+        self.steno("autostart", "on", "--shadow")
+        self.hypr('hl.exec_cmd("steno gui --background")\n'
+                  'hl.exec_cmd("steno listen --shadow")')
+        self.steno("autostart", "on", "--shadow")
+        self.assertFalse(autostart.user_entry().exists())
+        self.assertFalse(autostart.shadow_entry().exists())
+
     def test_off_with_shadow_keeps_the_listener(self):
         self.steno("autostart", "on", "--shadow")
         said = self.steno("autostart", "off", "--shadow")
