@@ -7,9 +7,9 @@ out of the speakers, so `you.wav` contains a delayed, room-coloured copy of
 `them.wav`, and every question the transcript is supposed to answer about who
 said something becomes a coin flip.
 
-There is one fix, after the fact: `cancel_file()` estimates the delay between
-the two tracks and adapts a filter that models the path from the speakers back
-into the mic. The reference signal that filter needs is exactly what `them.wav`
+There is one fix, after the fact: `cancel_file()` follows the delay between
+the two tracks through the file and adapts a filter that models the path from
+the speakers back into the mic. The reference signal that filter needs is exactly what `them.wav`
 already is.
 
 A live PipeWire canceller in front of the microphone was tried and taken back
