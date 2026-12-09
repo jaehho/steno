@@ -28,13 +28,16 @@ from tests.test_sidebar_menu import ROOT, SCRUBBED, start_broadway
 # 2026-01-15 10:00 UTC: 05:00 in New York, 10:00 in Lisbon (winter).
 MOMENT = 1768471200
 TO_LISBON = {"Timezone": GLib.Variant("s", "Europe/Lisbon")}
-# A bus that starts nothing: its only service folder is empty.
+# A bus that starts nothing: its only service folder is empty. Its
+# socket goes in /tmp, as the system's own session bus config has it
+# (/usr/share/dbus-1/session.conf), and not under TMPDIR: a socket's
+# path must fit in 108 bytes, which a long TMPDIR overruns.
 BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC
  "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>session</type>
-  <listen>unix:dir={folder}</listen>
+  <listen>unix:tmpdir=/tmp</listen>
   <auth>EXTERNAL</auth>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
@@ -47,8 +50,9 @@ BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC
 
 
 class PrivateBus:
-    """A dbus-daemon of its own, in `folder`, standing in for the
-    system bus; `connect()` gives a client of it."""
+    """A dbus-daemon of its own, set up in `folder` with its socket in
+    /tmp, standing in for the system bus; `connect()` gives a client
+    of it."""
 
     def __init__(self, folder: Path) -> None:
         (folder / "services").mkdir()
@@ -68,7 +72,7 @@ class PrivateBus:
         out.close()
         if not self.address:
             self.process.wait()
-            msg = f"dbus-daemon did not start in {folder} (path too long?)"
+            msg = f"dbus-daemon did not start with {config}"
             raise RuntimeError(msg)
 
     def connect(self) -> Gio.DBusConnection:
@@ -155,8 +159,10 @@ class TestNamesZone(unittest.TestCase):
 class TestWatchZone(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.folder = Path(self._tmp.name)
         self.bus = PrivateBus(self.folder)
+        self.addCleanup(self.bus.stop)
         self.listener = self.bus.connect()
         self.timedated = self.bus.connect()
         self.heard = 0
@@ -171,8 +177,6 @@ class TestWatchZone(unittest.TestCase):
         self.listener.signal_unsubscribe(self.watch)
         self.listener.close_sync(None)
         self.timedated.close_sync(None)
-        self.bus.stop()
-        self._tmp.cleanup()
 
     def _on_change(self) -> None:
         self.heard += 1

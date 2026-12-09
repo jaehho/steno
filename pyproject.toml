@@ -40,6 +40,11 @@ where = ["src"]
 [tool.setuptools.package-data]
 steno = ["data/icons/hicolor/*/*/*.svg", "data/icons/hicolor/index.theme"]
 
+[tool.pytest.ini_options]
+# conftest.py imports the tests package, which --import-mode=importlib
+# does not put on sys.path.
+pythonpath = ["."]
+
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
