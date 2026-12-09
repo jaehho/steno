@@ -7,9 +7,9 @@ out of the speakers, so `you.wav` contains a delayed, room-coloured copy of
 `them.wav`, and every question the transcript is supposed to answer about who
 said something becomes a coin flip.
 
-There is one fix, after the fact: `cancel_file()` estimates the delay between
-the two tracks and adapts a filter that models the path from the speakers back
-into the mic. The reference signal that filter needs is exactly what `them.wav`
+There is one fix, after the fact: `cancel_file()` follows the delay between
+the two tracks through the file and adapts a filter that models the path from
+the speakers back into the mic. The reference signal that filter needs is exactly what `them.wav`
 already is.
 
 A live PipeWire canceller in front of the microphone was tried and taken back
@@ -22,6 +22,7 @@ original.
 from __future__ import annotations
 
 import wave
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +84,26 @@ GATE_FADE_S = 0.01
 # How far apart the two recordings are allowed to be before we give up on
 # aligning them and assume something other than echo is going on.
 MAX_DELAY_S = 1.0
+# The delay is followed through the file, not taken once: a capture that
+# loses samples moves it. On 20261020-140743 (#38) the far track lost them
+# for its first seven minutes and in 5.3 ms steps after, so the lag went
+# from 47 ms to 677 ms and back to 378 ms. It is measured on windows of
+# TRACK_WINDOW_S (rounded up to a power of two) every TRACK_HOP_S, and a
+# window counts only when its correlation peak stands TRACK_MIN_PEAK times
+# above the mean: there, wrong peaks stood 5 to 10 times above it and right
+# ones 30 and more. A median over TRACK_MEDIAN counted windows drops a lone
+# wrong one, and a change under TRACK_MIN_STEP_S is a lag between two samples
+# read one way and then the other, not a step: the steps there were 5.3 ms.
+TRACK_WINDOW_S = 4.0
+TRACK_HOP_S = 2.0
+TRACK_MIN_PEAK = 20.0
+TRACK_MEDIAN = 5
+TRACK_MIN_STEP_S = 0.001
+# The reference is aligned this far ahead of the measured lag, so that the
+# echo starts a little way into the filter: a lag measured a few samples
+# long, or a step to a shorter one, would otherwise ask the filter for a
+# tap before its first.
+ALIGN_MARGIN_S = 0.02
 # RMS below which a block of reference audio counts as nothing playing.
 ACTIVITY_FLOOR = 1e-3
 
@@ -129,14 +150,38 @@ def _write(path: Path, samples, rate: int) -> None:
         handle.writeframes((clipped * 32767.0).astype("<i2").tobytes())
 
 
-def estimate_delay(mic, ref, rate: int, max_delay_s: float = MAX_DELAY_S) -> int:
-    """Samples the microphone lags the reference by.
+# Where the microphone's lag behind the reference changes: (first sample,
+# lag in samples) pairs in order, the first at sample 0.
+Track = Sequence[tuple[int, int]]
+
+
+def _correlate(a, b, limit: int) -> tuple[int, float]:
+    """The lag of `a` behind `b` within ±`limit` samples, and how far its
+    correlation peak stands above the mean.
 
     Generalised cross-correlation with phase transform: dividing out the
-    magnitude leaves only phase, so the peak is where the two signals line up
-    rather than where they are both merely loud. Measured over several windows
-    and taken as a median, because any single window can land on a stretch where
-    only one side is talking and correlate with noise.
+    magnitude leaves only phase, so the peak is where the two signals line
+    up rather than where they are both merely loud.
+    """
+    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+    size = 1 << (2 * len(a) - 1).bit_length()
+    cross = np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size))
+    cross /= np.abs(cross) + 1e-12
+    corr = np.fft.irfft(cross, size)
+    # Only lags within the plausible range, both signs: which of the two
+    # `parec` processes started first is not something we control.
+    joined = np.concatenate([corr[-limit:], corr[:limit + 1]])
+    peak = int(np.argmax(joined))
+    return peak - limit, float(joined[peak] / (np.mean(np.abs(joined)) + 1e-12))
+
+
+def estimate_delay(mic, ref, rate: int, max_delay_s: float = MAX_DELAY_S) -> int:
+    """Samples the microphone lags the reference by, as one number.
+
+    Measured over several windows and taken as a median, because any single
+    window can land on a stretch where only one side is talking and
+    correlate with noise.
     """
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
@@ -156,26 +201,65 @@ def estimate_delay(mic, ref, rate: int, max_delay_s: float = MAX_DELAY_S) -> int
             continue
         if float(np.sqrt(np.mean(b * b))) < MIN_RMS:
             continue  # nothing playing: nothing to align to
-        size = 1 << (2 * window - 1).bit_length()
-        a_fft = np.fft.rfft(a, size)
-        b_fft = np.fft.rfft(b, size)
-        cross = a_fft * np.conj(b_fft)
-        cross /= np.abs(cross) + 1e-12
-        corr = np.fft.irfft(cross, size)
-        # Only lags within the plausible range, both signs: which of the two
-        # `parec` processes started first is not something we control.
-        head = corr[:limit + 1]
-        tail = corr[-limit:]
-        joined = np.concatenate([tail, head])
-        peak = int(np.argmax(joined)) - limit
-        votes.append(peak)
+        votes.append(_correlate(a, b, limit)[0])
     if not votes:
         return 0
     return int(np.median(votes))
 
 
-def cancel(mic, ref, rate: int, delay: int, suppress: bool = True):
-    """Subtract the reference from the microphone.
+def delay_track(mic, ref, rate: int) -> list[tuple[int, int]]:
+    """The microphone's lag behind the reference through the file, as
+    `Track` pairs; empty when no window found an alignment."""
+    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+    limit = int(MAX_DELAY_S * rate)
+    window = 1 << (int(TRACK_WINDOW_S * rate) - 1).bit_length()
+    hop = int(TRACK_HOP_S * rate)
+    usable = min(len(mic), len(ref))
+    centres: list[int] = []
+    lags: list[int] = []
+    for start in range(0, usable - window + 1, hop):
+        a = mic[start:start + window]
+        b = ref[start:start + window]
+        if float(np.sqrt(np.mean(b * b))) < MIN_RMS:
+            continue
+        lag, peak = _correlate(a, b, limit)
+        if peak >= TRACK_MIN_PEAK:
+            centres.append(start + window // 2)
+            lags.append(lag)
+    half = TRACK_MEDIAN // 2
+    min_step = TRACK_MIN_STEP_S * rate
+    track: list[tuple[int, int]] = []
+    for i in range(len(lags)):
+        # A lag one of the windows measured, not the mean of two at the ends.
+        near = sorted(lags[max(0, i - half):i + half + 1])
+        steady = near[(len(near) - 1) // 2]
+        if track and abs(track[-1][1] - steady) < min_step:
+            continue
+        # A change is taken to fall halfway between the windows that saw it.
+        start = 0 if not track else (centres[i - 1] + centres[i]) // 2
+        track.append((start, steady))
+    return track
+
+
+def typical_lag(track: Track, length: int) -> int:
+    """The lag that holds for the middle sample, sorted by lag: the median
+    over the file's length."""
+    if not track:
+        return 0
+    ends = [start for start, _ in track[1:]] + [length]
+    spans = sorted((lag, end - start) for (start, lag), end in zip(track, ends, strict=True))
+    seen = 0
+    for lag, span in spans:
+        seen += span
+        if seen * 2 >= length:
+            return lag
+    return spans[-1][0] if spans else 0
+
+
+def cancel(mic, ref, rate: int, delay: int | Track, suppress: bool = True):
+    """Subtract the reference from the microphone, lagged by `delay`: one
+    number of samples, or a `Track` of them.
 
     Returns ``(cleaned, ERLE dB, muted seconds)``.
 
@@ -202,7 +286,7 @@ def cancel(mic, ref, rate: int, delay: int, suppress: bool = True):
     n = BLOCK
     bins = n + 1
 
-    aligned = align(ref, delay, len(mic))
+    aligned = align_ahead(ref, delay, rate, len(mic))
     blocks = len(mic) // n
     out = np.array(mic, dtype="float32", copy=True)
     if blocks < MIN_BLOCKS:
@@ -243,6 +327,14 @@ def cancel(mic, ref, rate: int, delay: int, suppress: bool = True):
                 float(np.sqrt(np.mean(estimate * estimate) / np.mean(current * current)))
             )
 
+        if not power.any():
+            # Started from zero, the normalisation is still tiny when the
+            # first active blocks come, which are often a far side barely
+            # above the floor: the step is divided by that, and the filter
+            # grows to several times its settled size and takes a minute to
+            # come back, louder than the mic all the while (#38). So it
+            # starts as if every partition held this block.
+            power = PARTITIONS * np.abs(history[0]) ** 2
         power = 0.9 * power + 0.1 * np.sum(np.abs(history) ** 2, axis=0)
         padded = np.concatenate([np.zeros(n, dtype="float32"), residual])
         error = np.fft.rfft(padded)
@@ -278,15 +370,27 @@ def align(ref, delay: int, length: int):
     every offset in the transcript is measured against, so its length is not
     ours to change.
     """
+    return align_track(ref, [(0, delay)], length)
+
+
+def align_ahead(ref, delay: int | Track, rate: int, length: int):
+    """As `align_track`, `ALIGN_MARGIN_S` ahead of `delay`."""
+    track = (list(delay) or [(0, 0)]) if isinstance(delay, Sequence) else [(0, int(delay))]
+    margin = int(ALIGN_MARGIN_S * rate)
+    return align_track(ref, [(start, lag - margin) for start, lag in track], length)
+
+
+def align_track(ref, track: Track, length: int):
+    """As `align`, sliding each stretch of the reference by its own lag."""
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    if delay > 0:
-        ref = np.concatenate([np.zeros(delay, dtype="float32"), ref])
-    elif delay < 0:
-        ref = ref[-delay:]
-    if len(ref) < length:
-        return np.concatenate([ref, np.zeros(length - len(ref), dtype="float32")])
-    return ref[:length]
+    out = np.zeros(length, dtype="float32")
+    ends = [start for start, _ in track[1:]] + [length]
+    for (start, lag), end in zip(track, ends, strict=True):
+        lo, hi = max(start, lag), min(end, len(ref) + lag)
+        if lo < hi:
+            out[lo:hi] = ref[lo - lag:hi - lag]
+    return out
 
 
 def suppress_residual(residual, estimate, far=None, path_gain: float = 0.0):
@@ -315,17 +419,20 @@ def suppress_residual(residual, estimate, far=None, path_gain: float = 0.0):
     hop = frame // 2
     window = np.sqrt(np.hanning(frame + 1)[:frame])
     padded = ((max(0, len(residual) - frame)) // hop + 1) * hop + frame
-    left = np.zeros(padded)
+    # Whole-file arrays stay float32, as the audio is: five float64 copies
+    # of a 98-minute meeting came to 3.75 GB (#56). Each frame's FFT still
+    # works in float64.
+    left = np.zeros(padded, dtype="float32")
     left[:len(residual)] = residual
-    echo = np.zeros(padded)
+    echo = np.zeros(padded, dtype="float32")
     echo[:len(estimate)] = estimate
     reference = None
     if far is not None and path_gain > 0.0:
-        reference = np.zeros(padded)
+        reference = np.zeros(padded, dtype="float32")
         reference[:len(far)] = far
 
-    out = np.zeros(padded)
-    norm = np.zeros(padded)
+    out = np.zeros(padded, dtype="float32")
+    norm = np.zeros(padded, dtype="float32")
     previous = None
     for i in range(0, padded - frame + 1, hop):
         spectrum = np.fft.rfft(left[i:i + frame] * window)
@@ -452,10 +559,11 @@ def cancel_file(
     if ref_rate != rate:
         msg = "tracks were recorded at different sample rates"
         raise ValueError(msg)
-    delay = estimate_delay(mic, ref, rate)
-    cleaned, erle, muted_s = cancel(mic, ref, rate, delay, suppress=suppress)
+    track = delay_track(mic, ref, rate) or [(0, estimate_delay(mic, ref, rate))]
+    cleaned, erle, muted_s = cancel(mic, ref, rate, track, suppress=suppress)
     result = Cancellation(
-        delay / rate, erle, len(mic) / rate if rate else 0.0, muted_s
+        typical_lag(track, len(mic)) / rate, erle,
+        len(mic) / rate if rate else 0.0, muted_s,
     )
     if result.worthwhile:
         _write(out_path or clean_path(mic_path), cleaned, rate)

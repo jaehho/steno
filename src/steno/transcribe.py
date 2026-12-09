@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import httpx
 import websockets
 
-from .audio import CHUNK_BYTES, SAMPLE_RATE, spawn_parec, stop_parec
+from .audio import CHUNK_BYTES, SAMPLE_RATE, CaptureClock, spawn_parec, stop_parec
 from .localasr import config_from_env, transcribe_file_local
 
 # Deepgram closes an idle socket after ~10s of silence, and a meeting where
@@ -103,13 +103,19 @@ async def stream_speaker(  # noqa: PLR0913, PLR0917 - one capture pipeline confi
     wav: wave.Wave_write | None = None,
     keyterms: list[str] | None = None,
     persist: bool = True,
+    clock: CaptureClock | None = None,
 ) -> None:
     """Spawn parec on `source`, tee PCM into `wav` (when given) and Deepgram.
 
     With no `wav` this is display-only: the caller owns the file already and
-    only wants `Heard` events out of the socket.
+    only wants `Heard` events out of the socket. A `wav`'s audio is counted
+    on `clock` (the recording's, across reconnects).
     """
     api_key = os.environ["DEEPGRAM_API_KEY"]
+    # Only a capture that is kept is timed: the live view's alone drops
+    # nothing anyone keeps.
+    if wav is not None:
+        clock = clock or CaptureClock(speaker)
     parec = await spawn_parec(source)
     # A reconnect starts Deepgram's clock at zero again, but the WAV keeps
     # growing; everything it reports has to be measured from what is already
@@ -125,13 +131,20 @@ async def stream_speaker(  # noqa: PLR0913, PLR0917 - one capture pipeline confi
 
             async def feed() -> None:
                 assert parec.stdout is not None
-                while True:
-                    chunk = await parec.stdout.read(CHUNK_BYTES)
-                    if not chunk:
-                        return
-                    if wav is not None:
-                        wav.writeframes(chunk)
-                    await ws.send(chunk)
+                try:
+                    while True:
+                        chunk = await parec.stdout.read(CHUNK_BYTES)
+                        if not chunk:
+                            return
+                        read_at = clock.read(chunk) if clock else 0.0
+                        if wav is not None:
+                            wav.writeframes(chunk)
+                        await ws.send(chunk)
+                        if clock is not None:
+                            clock.handed(read_at)
+                finally:
+                    if clock is not None:
+                        clock.report(ended=True)
 
             async def keepalive() -> None:
                 while True:

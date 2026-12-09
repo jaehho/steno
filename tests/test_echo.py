@@ -178,6 +178,51 @@ class TestCancelFile(unittest.TestCase):
         self.assertFalse(result.worthwhile)
         self.assertFalse(playback.clean_path(mic_path).exists())
 
+    def test_follows_a_lag_that_falls_partway(self):
+        """A far track that gains samples partway through (#38): the mic's
+        lag falls below the one delay that held for most of the file, where
+        a causal filter cannot follow."""
+        rate = 16000
+        far = (numpy.random.default_rng(7).standard_normal(rate * 100) * 0.1).astype("float32")
+        room = numpy.zeros(400, dtype="float32")
+        room[120], room[210], room[330] = 0.5, -0.2, 0.1
+        mic = numpy.convolve(far, room)[:len(far)].astype("float32")
+        step = 70 * rate
+        # Longer than ALIGN_MARGIN_S, which alone would absorb a shorter one.
+        gained = 800
+        them = numpy.concatenate([far[:step], numpy.zeros(gained, "float32"), far[step:]])
+        mic_path = self.write("you.wav", mic)
+
+        track = echo.delay_track(mic, them, rate)
+        result = echo.cancel_file(mic_path, self.write("them.wav", them), suppress=False)
+
+        self.assertEqual([lag for _start, lag in track], [120, 120 - gained])
+        self.assertLess(abs(track[1][0] - step), echo.TRACK_HOP_S * rate)
+        self.assertAlmostEqual(result.delay_s, 120 / rate, places=4)
+        with wave.open(str(playback.clean_path(mic_path))) as handle:
+            cleaned = numpy.frombuffer(handle.readframes(handle.getnframes()), "<i2") / 32767
+        after = slice(step + 10 * rate, len(mic))
+        erle_after = 10 * numpy.log10(
+            float(mic[after] @ mic[after]) / float(cleaned[after] @ cleaned[after]))
+        self.assertGreater(erle_after, 10.0)
+
+    def test_a_far_side_that_starts_near_silent_does_not_blow_up(self):
+        """The first blocks the filter learns from are barely above the
+        activity floor, under a louder microphone (#38)."""
+        rate = 16000
+        far = (numpy.random.default_rng(7).standard_normal(rate * 30) * 0.1).astype("float32")
+        far[:3 * rate] *= 0.012
+        room = numpy.zeros(400, dtype="float32")
+        room[120], room[210], room[330] = 0.5, -0.2, 0.1
+        noise = numpy.random.default_rng(11).standard_normal(len(far)) * 0.01
+        mic = (numpy.convolve(far, room)[:len(far)] + noise).astype("float32")
+
+        cleaned, _erle, _muted = echo.cancel(mic, far, rate, 120, suppress=False)
+
+        start = slice(0, 10 * rate)
+        self.assertLess(float(numpy.abs(cleaned[start]).max()),
+                        2 * float(numpy.abs(mic[start]).max()))
+
     def test_mismatched_rates_are_refused(self):
         a = self.write("you.wav", numpy.zeros(16000, dtype="float32"), rate=16000)
         b = self.write("them.wav", numpy.zeros(8000, dtype="float32"), rate=8000)
