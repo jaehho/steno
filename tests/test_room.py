@@ -632,8 +632,11 @@ class TestRealign(Scratch):
                 (folder / "transcript.jsonl").read_text().splitlines()}
         self.assertEqual(whos, {"mic_0", "mic_1", "mic_2",
                                 "speaker_0", "speaker_1", "speaker_2"})
-        self.assertFalse((folder / "speakers.json").exists())
-        self.assertTrue((folder / "speakers.before-realign.json").is_file())
+        # Emptied, not removed: sync would bring a removed one back (#39).
+        self.assertEqual(json.loads((folder / "speakers.json").read_text()), {})
+        self.assertEqual(speakers.load_names(folder), {})
+        aside = folder / "speakers.before-realign.json"
+        self.assertEqual(json.loads(aside.read_text()), {"mic_0": "Bob"})
 
     def test_a_room_is_never_redone_on_this_machine(self):
         local = mock.AsyncMock(return_value=[])
