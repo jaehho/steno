@@ -404,6 +404,57 @@ class Devices(unittest.TestCase):
             ["meta.json", "summary.md", "transcript.jsonl", "you.wav"])
 
 
+class DevicesOnAServerWithoutHashes(Devices):
+    """Every two-device case again, on a server that keeps no hashes, as
+    a Nextcloud does for files copied into place on its disk (#53): its
+    listing names no sha1, so text files are hashed from a download."""
+
+    def setUp(self):
+        super().setUp()
+        rclone = sync._rclone
+        # What each round's `hashsum --download` fetched.
+        self.downloaded: list[list[str]] = []
+
+        def without_hashes(args: list[str], *flags: str) -> str:
+            out = rclone(args, *flags)
+            if args[0] == "lsjson":
+                rows = json.loads(out)
+                for row in rows:
+                    row.pop("Hashes", None)
+                return json.dumps(rows)
+            if args[0] == "hashsum":
+                self.downloaded.append(
+                    sorted(line.split("  ", 1)[1] for line in out.splitlines())
+                )
+            return out
+
+        patcher = mock.patch.object(sync, "_rclone", side_effect=without_hashes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_text_file_is_downloaded_to_hash_once(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.assertEqual(self.run_sync(self.a).status, "ok")
+        self.assertEqual(self.downloaded, [[
+            f"{OLD}/meta.json", f"{OLD}/summary.md", f"{OLD}/transcript.jsonl",
+        ]])
+        again = self.run_sync(self.a)
+        self.assertEqual((again.status, again.unchanged), ("ok", 4))
+        self.assertEqual(len(self.downloaded), 1)
+
+    def test_a_file_changed_on_the_server_to_the_same_size_comes_down(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.run_sync(self.b)
+        on_server = self.server / OLD / "summary.md"
+        on_server.write_bytes(b"# T\n")
+        os.utime(on_server, (NOW - 60, NOW - 60))
+        got = self.run_sync(self.b)
+        self.assertEqual(got.pulled, [f"{OLD}/summary.md"])
+        self.assertEqual((self.b / OLD / "summary.md").read_bytes(), b"# T\n")
+
+
 class TestCommand(unittest.TestCase):
     def test_the_command_reads_the_remote_from_the_env_file(self):
         seen = {}

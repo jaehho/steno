@@ -22,6 +22,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,6 +49,9 @@ LAST_FILE = "meta.json"
 
 TRASH_DIR = ".trash"
 STATE_FILENAME = "sync.json"
+# The sha1 of each server file the server keeps none for, as hashed from a
+# download, beside the size and time it was listed with then.
+HASHES_FILENAME = "sync-hashes.json"
 LOCK_FILENAME = "sync.lock"
 STATE_VERSION = 2
 
@@ -416,7 +420,12 @@ def _rclone(args: list[str], *flags: str) -> str:
 
 
 def list_server(target_root: str) -> Files:
-    """What the server holds. An absent folder is an empty server."""
+    """What the server holds. An absent folder is an empty server.
+
+    A text file the server keeps no sha1 for (a Nextcloud keeps none for
+    a file copied into place on its disk rather than uploaded, #53) is
+    hashed from a download, once for each size and time it is listed with.
+    """
     try:
         out = _rclone(["lsjson", "-R", "--files-only", "--hash",
                        "--hash-type", "sha1", target_root], *LIST_FLAGS)
@@ -425,6 +434,7 @@ def list_server(target_root: str) -> Files:
             raise
         return {}
     found: Files = {}
+    unhashed: dict[str, list[str]] = {}
     for entry in json.loads(out):
         parts = entry["Path"].split("/")
         if len(parts) != PATH_PARTS or parts[0].startswith("."):
@@ -433,13 +443,63 @@ def list_server(target_root: str) -> Files:
         if is_unsynced(rel):
             continue
         sha1 = (entry.get("Hashes") or {}).get("sha1")
-        if not is_audio(rel) and sha1 is None:
-            raise SyncError(  # noqa: TRY003 - the message is the point
-                f"the server gave no sha1 for {entry['Path']}")
-        found.setdefault(session, {})[rel] = (
-            str(entry["Size"]) if is_audio(rel) else sha1
-        )
+        if is_audio(rel):
+            found.setdefault(session, {})[rel] = str(entry["Size"])
+        elif sha1 is None:
+            unhashed[entry["Path"]] = [str(entry["Size"]), entry["ModTime"]]
+        else:
+            found.setdefault(session, {})[rel] = sha1
+    for path, sha1 in hashed_by_download(target_root, unhashed).items():
+        session, rel = path.split("/")
+        found.setdefault(session, {})[rel] = sha1
     return found
+
+
+def hashed_by_download(target_root: str,
+                       unhashed: dict[str, list[str]]) -> dict[str, str]:
+    """The sha1 of each server file in `unhashed` (path: [size, time]),
+    from `HASHES_FILENAME` where it was listed with the same size and
+    time before, else from a download."""
+    path = state_dir() / HASHES_FILENAME
+    try:
+        before = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        before = {}
+    if not isinstance(before, dict):
+        before = {}
+    known = {
+        name: str(entry[-1]) for name, entry in before.items()
+        if isinstance(entry, list) and entry[:-1] == unhashed.get(name)
+    }
+    missing = sorted(set(unhashed) - set(known))
+    if missing:
+        fetched = sha1_by_download(target_root, missing)
+        if absent := sorted(set(missing) - set(fetched)):
+            raise SyncError(  # noqa: TRY003 - the message is the point
+                f"the server listed {absent[0]} but sent none of it")
+        known.update(fetched)
+    after = {name: [*listed, known[name]] for name, listed in unhashed.items()}
+    if after != before:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(after, indent=2) + "\n")
+        scratch.replace(path)
+    return {name: known[name] for name in unhashed}
+
+
+def sha1_by_download(target_root: str, paths: list[str]) -> dict[str, str]:
+    """`paths` under `target_root`, downloaded and hashed by rclone."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as listing:
+        listing.write("".join(f"{name}\n" for name in paths))
+        listing.flush()
+        out = _rclone(["hashsum", "sha1", "--download", "--files-from",
+                       listing.name, target_root], *LIST_FLAGS)
+    sums: dict[str, str] = {}
+    for line in out.splitlines():
+        digest, _, name = line.partition("  ")
+        if name:
+            sums[name] = digest
+    return sums
 
 
 def copy_file(source: str, target: str) -> None:
