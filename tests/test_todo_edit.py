@@ -317,6 +317,63 @@ class TestMovingDuringAPull(EditCase):
         self.assertEqual(self.row(SEND).list_name, "lab")
 
 
+class TestRewordingDuringAPull(EditCase):
+    """A pull reads asst, waits, then writes what it read. Words a row
+    is given in between, and that asst takes in between, are newer than
+    the title the pull read (#49)."""
+
+    NEW_WORDS = "Send the Q3 usage figures by Friday"
+
+    def pull_with(self, reword) -> str:
+        """Pull with `reword` run while the fetch is held open; the uid
+        of the row it rewords."""
+        uid = self.row(SEND).uid
+        fetch = asstlink.fetch_session
+
+        def fetch_then_reword(session_dir: Path) -> dict | None:
+            read = fetch(session_dir)  # asst still has the old title
+            reword()
+            return read
+
+        with mock.patch.object(
+            asstlink, "fetch_session", side_effect=fetch_then_reword
+        ):
+            pull_todos(self.dir)
+        return uid
+
+    def summary_again(self) -> None:
+        sync_todos(self.dir, SUMMARY.replace("Send the", "Send the Q3"))
+
+    def edit_by_hand(self) -> None:
+        uid = self.row(SEND).uid
+        rename_todo(self.dir, SEND, self.NEW_WORDS)
+        deliver_title(self.dir, uid, self.NEW_WORDS)
+
+    def words_of(self, uid: str) -> tuple[str, bool]:
+        (row,) = [t for t in load_todos(self.dir) if t.uid == uid]
+        return row.text, row.edited
+
+    def test_a_summary_agains_words_stay_and_are_not_an_edit(self):
+        uid = self.pull_with(self.summary_again)
+        self.assertEqual(self.words_of(uid), (self.NEW_WORDS, False))
+        (task,) = [t for t in self.asst.tasks() if t["id"] == uid]
+        self.assertEqual(task["title"], self.NEW_WORDS)
+
+    def test_words_edited_by_hand_stay(self):
+        uid = self.pull_with(self.edit_by_hand)
+        self.assertEqual(self.words_of(uid), (self.NEW_WORDS, True))
+
+    def test_the_next_pull_takes_a_title_changed_in_asst_again(self):
+        """Only that pull's title is older than the new words; one the
+        user gives the task in asst after it is still taken."""
+        uid = self.pull_with(self.summary_again)
+        self.asst.retitle(uid, "Send Alice the Q3 usage figures")
+        pull_todos(self.dir)
+        self.assertEqual(
+            self.words_of(uid), ("Send Alice the Q3 usage figures", True)
+        )
+
+
 class TestOpening(EditCase):
     def test_it_asks_asst_to_show_that_task(self):
         uid = self.row(SEND).uid

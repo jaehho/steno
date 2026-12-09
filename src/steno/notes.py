@@ -872,8 +872,8 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
 
     The comparison is made against todos.json as it is after the (slow)
     fetch, so a tick made while this ran is a dirty row, not a lost one,
-    and a row moved to another list meanwhile keeps the list it was
-    moved to: what asst said was read before the move.
+    and a row moved to another list or given new words meanwhile keeps
+    that list and those words: what asst said was read before.
     """
     todos = flush_asst(session_dir, todos)
     if not asstlink.available():
@@ -887,6 +887,11 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
     # here during it (Move to list, a project change) was moved after
     # asst was read; the next pull reads the move back from asst.
     listed = {t.uid: t.list_name for t in before if t.uid}
+    # The same for its words. New words given here during the fetch (a
+    # re-summarize, an Edit) can reach asst and lose their `retitle`
+    # before this reconciles, and the title read before them would come
+    # back as an edit made in asst (#49).
+    worded = {t.uid: t.text for t in before if t.uid}
     remote = asstlink.fetch_session(session_dir)
     if remote is None:
         return load_todos(session_dir)
@@ -926,13 +931,15 @@ def pull_todos(session_dir: Path, todos: list[Todo] | None = None) -> list[Todo]
             list_name = str(hit.get("list") or t.list_name)
             if listed.get(t.uid, t.list_name) != t.list_name:
                 list_name = t.list_name  # moved here during the fetch
+            reworded = worded.get(t.uid, t.text) != t.text
             if t.done != done or t.uid != uid or t.list_name != list_name:
                 t.done = done
                 t.done_at = time.time() if done else None
                 t.uid = uid
                 t.list_name = list_name
                 changed = True
-            changed |= _adopt_title(t, str(hit.get("title") or ""), current)
+            if not reworded:
+                changed |= _adopt_title(t, str(hit.get("title") or ""), current)
             kept.append(t)
         current[:] = kept
         return changed
