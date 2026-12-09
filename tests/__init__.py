@@ -4,8 +4,18 @@ Nothing here opens audio, reaches the network, needs a display, or talks to the
 user's task app — the engine is deliberately separable from both the GUI and the
 services it calls, and these exist to keep it that way.
 """
+import atexit
 import os
+import shutil
+import tempfile
 from unittest import mock
+
+# Every temporary file of a run, and of the programs it starts, goes in one
+# folder of its own, removed when the run ends, as pytest's base temp is:
+# some 140 places make a folder and leave it, about 270 a run (gotcha #55).
+RUN_TMP = tempfile.mkdtemp(prefix="steno-tests-")
+os.environ["TMPDIR"] = tempfile.tempdir = RUN_TMP
+atexit.register(shutil.rmtree, RUN_TMP, ignore_errors=True)
 
 # Set before anything imports steno, so nothing in it can start GStreamer
 # first. A meeting page with audio asks GStreamer whether it can play

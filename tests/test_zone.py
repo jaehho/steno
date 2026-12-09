@@ -23,7 +23,7 @@ from gi.repository import Gio, GLib
 
 from steno import zone
 from steno.session import new_session_dir
-from tests.test_sidebar_menu import ROOT, SCRUBBED, start_broadway
+from tests.test_sidebar_menu import ROOT, SCRUBBED, broadway_runtime, start_broadway
 
 # 2026-01-15 10:00 UTC: 05:00 in New York, 10:00 in Lisbon (winter).
 MOMENT = 1768471200
@@ -215,7 +215,7 @@ class TestWatchZone(unittest.TestCase):
 @unittest.skipIf(shutil.which("dbus-daemon") is None, "no dbus-daemon")
 class TestOnBroadway(unittest.TestCase):
     def test_the_window_redraws_its_days_on_broadway(self):
-        with tempfile.TemporaryDirectory() as runtime:
+        with broadway_runtime() as runtime:
             server, number = start_broadway(runtime)
             if server is None:
                 self.skipTest("no gtk4-broadwayd to open windows on")

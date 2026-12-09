@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -32,7 +33,7 @@ from steno.notes import load_todos, sync_todos
 from steno.notesjob import NotesState
 from tests.fakeasst import FakeAsst
 from tests.gtk_meeting_scroll import wait_for
-from tests.gtk_meeting_todo_edit import walk
+from tests.gtk_meeting_todo_edit import join_threads_since, walk
 from tests.gtk_sidebar_menu import StubApp, controllers, labels_in, settle
 
 SUMMARY = """# Group meeting
@@ -91,6 +92,7 @@ def make_kept(root: Path) -> Path:
 
 class RoomCase(unittest.TestCase):
     def setUp(self):
+        self._threads = set(threading.enumerate())
         self.raised: list[BaseException] = []
         self._hook = sys.excepthook
         sys.excepthook = lambda _kind, value, _tb: self.raised.append(value)
@@ -113,11 +115,15 @@ class RoomCase(unittest.TestCase):
         self.assertEqual(self.page.current.dir, self.dir)
 
     def tearDown(self):
+        # A pull from asst or a filing still running as the folders go
+        # writes into them mid-removal ("Directory not empty").
+        running = join_threads_since(self._threads)
         sys.excepthook = self._hook
         self.window.destroy()
         settle()
         self._tmp.cleanup()
         self.assertEqual(self.raised, [])
+        self.assertEqual(running, [], "threads still running at teardown")
 
     def texts(self) -> list[str]:
         """The to-do column, top to bottom, as words."""

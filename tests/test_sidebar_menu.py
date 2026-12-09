@@ -87,6 +87,22 @@ def listening(port: int) -> bool:
     return True
 
 
+# broadwayd puts its socket in XDG_RUNTIME_DIR, and a Unix socket's path
+# fits in 108 bytes: GLib cuts a longer one short, and the socket lands
+# beside the folder, where nothing removes it (gotcha #54).
+SOCKET_PATH_MAX = 107
+LONGEST_SOCKET = "/tmpxxxxxxxx/broadway99.socket"
+
+
+def broadway_runtime() -> tempfile.TemporaryDirectory:
+    """A runtime folder for `start_broadway` whose socket path fits: in
+    TMPDIR when it can be, else in /tmp."""
+    base = tempfile.gettempdir()
+    if len(base) + len(LONGEST_SOCKET) > SOCKET_PATH_MAX:
+        base = "/tmp"
+    return tempfile.TemporaryDirectory(dir=base)
+
+
 def start_broadway(runtime: str) -> tuple[subprocess.Popen | None, int]:
     """A Broadway server on the first display number that is free.
 
@@ -119,7 +135,7 @@ def start_broadway(runtime: str) -> tuple[subprocess.Popen | None, int]:
 
 class TestOnBroadway(unittest.TestCase):
     def test_right_click_menu_in_a_window_on_broadway(self):
-        with tempfile.TemporaryDirectory() as runtime:
+        with broadway_runtime() as runtime:
             server, number = start_broadway(runtime)
             if server is None:
                 self.skipTest("no gtk4-broadwayd to open windows on")
