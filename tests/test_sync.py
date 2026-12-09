@@ -16,7 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from steno import cli, sync
+from steno import cli, listener, sync
+from steno.notices import error_notice
 from steno.sync import (
     CONFLICT,
     PULL,
@@ -414,6 +415,7 @@ class DevicesOnAServerWithoutHashes(Devices):
         rclone = sync._rclone
         # What each round's `hashsum --download` fetched.
         self.downloaded: list[list[str]] = []
+        self.sends_nothing = False
 
         def without_hashes(args: list[str], *flags: str) -> str:
             out = rclone(args, *flags)
@@ -426,6 +428,7 @@ class DevicesOnAServerWithoutHashes(Devices):
                 self.downloaded.append(
                     sorted(line.split("  ", 1)[1] for line in out.splitlines())
                 )
+                return "" if self.sends_nothing else out
             return out
 
         patcher = mock.patch.object(sync, "_rclone", side_effect=without_hashes)
@@ -453,6 +456,80 @@ class DevicesOnAServerWithoutHashes(Devices):
         got = self.run_sync(self.b)
         self.assertEqual(got.pulled, [f"{OLD}/summary.md"])
         self.assertEqual((self.b / OLD / "summary.md").read_bytes(), b"# T\n")
+
+    def test_a_server_that_lists_a_file_and_sends_none_is_an_error(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.sends_nothing = True
+        got = self.run_sync(self.b)
+        self.assertEqual(got.status, "error")
+        self.assertIn("sent none of it", got.detail)
+        self.assertFalse((self.b / OLD).exists())
+
+
+class TestFailingRounds(unittest.TestCase):
+    """A sync that keeps failing is told once it has failed for a day."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        (self.tmp / "sessions").mkdir()
+        self.failure: sync.SyncError | None = None
+        for patcher in (
+            mock.patch.object(sync, "read_state", return_value={}),
+            mock.patch.object(sync, "_rclone", side_effect=self.rclone),
+            mock.patch.object(shutil, "which", return_value="/usr/bin/rclone"),
+            mock.patch.dict(os.environ, {
+                sync.REMOTE_ENV: "server:Steno/sessions",
+                "XDG_STATE_HOME": str(self.tmp / "state"),
+            }),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def rclone(self, *_args: object) -> str:
+        if self.failure is not None:
+            raise self.failure
+        return "[]"
+
+    def round_at(self, hours: float) -> str | None:
+        """A round `hours` after NOW, and what it would tell."""
+        before = sync.load_last()
+        sync.sync(self.tmp / "sessions", now=NOW + hours * 3600)
+        return sync.failing_news(before, sync.load_last())
+
+    def test_a_day_of_failed_rounds_is_told_once(self):
+        self.failure = sync.SyncError("no route to host", code=1)
+        told = [self.round_at(h) for h in (0, 12, 23.9, 24, 24.2, 48)]
+        self.assertEqual([t is not None for t in told],
+                         [False, False, False, True, False, False])
+        self.assertIn("no route to host", told[3] or "")
+        self.assertEqual(sync.load_last()["failing_since"], NOW)
+
+    def test_a_round_that_works_ends_the_streak(self):
+        self.failure = sync.AnswerError("the server listed a but sent none of it")
+        self.round_at(0)
+        self.assertEqual(sync.load_last()["status"], "error")
+        self.failure = None
+        self.round_at(20)
+        self.assertNotIn("failing_since", sync.load_last())
+        self.failure = sync.SyncError("timeout")
+        told = [self.round_at(h) for h in (30, 50, 54)]
+        self.assertEqual([t is not None for t in told], [False, False, True])
+        self.assertEqual(sync.load_last()["failing_since"], NOW + 30 * 3600)
+
+    def test_the_listener_hands_on_what_to_tell(self):
+        self.failure = sync.SyncError("timeout")
+        root = self.tmp / "sessions"
+        with mock.patch.object(listener, "sync_meetings",
+                               side_effect=lambda: sync.sync(root, now=self.now)):
+            self.now = NOW
+            self.assertIsNone(listener.sync_once())
+            self.now = NOW + 25 * 3600
+            told = listener.sync_once() or self.fail("nothing was told")
+        notice = error_notice(told.where, told.message) or self.fail("no notice")
+        self.assertEqual(notice.title, "Meetings are not syncing")
 
 
 class TestCommand(unittest.TestCase):

@@ -392,6 +392,9 @@ def _say_sync_state() -> None:
     if last:
         when = _dt.datetime.fromtimestamp(last["at"]).strftime("%H:%M:%S")
         print(f"sync: {last['status']} at {when} {last.get('detail', '')}".rstrip())
+        if since := last.get("failing_since"):
+            day = _dt.datetime.fromtimestamp(since).strftime("%a %d %b, %H:%M")
+            print(f"  every round since {day} has failed")
     else:
         print("sync: not run yet")
     kept = meeting_sync.conflicts_on_disk()
@@ -480,6 +483,8 @@ def cmd_sync(args: argparse.Namespace) -> None:
     else:
         _say_sync(result, args.dry_run)
         if result.status == "error":
+            if not result.failed:
+                print(f"the server's answer was not usable: {result.detail}")
             sys.exit(1)
 
 

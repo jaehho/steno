@@ -66,6 +66,11 @@ CONFLICT_MARK = ".conflict-"
 HELD_SHARE = 4
 MIN_HELD = 2
 
+# Rounds that end so are failing; once every round has failed for a day,
+# the person is told, once (`failing_news`).
+FAILED = ("unreachable", "error")
+FAILING_TOLD_AFTER_S = SECONDS_PER_DAY
+
 LIST_FLAGS = ("--retries", "1", "--contimeout", "10s", "--timeout", "30s")
 MOVE_FLAGS = ("--retries", "2", "--contimeout", "30s", "--timeout", "5m",
               "--ignore-times")
@@ -141,6 +146,12 @@ class SyncError(Exception):
     def __init__(self, message: str, code: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class AnswerError(SyncError):
+    """The server answered, and the answer cannot be used: a round that
+    meets one ends as an error, where rclone's own failure, most often the
+    network, ends it unreachable."""
 
 
 class StaleError(Exception):
@@ -282,7 +293,8 @@ def load_base() -> Files:
 
 
 def load_last() -> dict:
-    """How the last round ended: {"at", "status", "detail"}, or {}."""
+    """How the last round ended: {"at", "status", "detail"}, and
+    "failing_since" when it failed, or {}."""
     last = _read_state_file().get("last")
     return last if isinstance(last, dict) else {}
 
@@ -475,7 +487,7 @@ def hashed_by_download(target_root: str,
     if missing:
         fetched = sha1_by_download(target_root, missing)
         if absent := sorted(set(missing) - set(fetched)):
-            raise SyncError(  # noqa: TRY003 - the message is the point
+            raise AnswerError(  # noqa: TRY003 - the message is the point
                 f"the server listed {absent[0]} but sent none of it")
         known.update(fetched)
     after = {name: [*listed, known[name]] for name, listed in unhashed.items()}
@@ -636,7 +648,7 @@ def _run_round(root: Path | None, target_root: str, *, dry_run: bool,
     try:
         server = list_server(target_root)
     except (SyncError, json.JSONDecodeError) as exc:
-        result = Result(status="unreachable", detail=str(exc))
+        result = unlisted(exc)
         if not dry_run:
             save_state(load_base(), _last(result, now))
         return result
@@ -658,6 +670,13 @@ def _run_round(root: Path | None, target_root: str, *, dry_run: bool,
     _apply(rnd, found)
     save_state(rnd.base, _last(rnd.result, now))
     return rnd.result
+
+
+def unlisted(exc: SyncError | json.JSONDecodeError) -> Result:
+    """How a round ends that could not list the server."""
+    reached = isinstance(exc, (AnswerError, json.JSONDecodeError))
+    return Result(status="error" if reached else "unreachable",
+                  detail=str(exc))
 
 
 def _describe(result: Result, actions: list[Action]) -> None:
@@ -693,7 +712,26 @@ def _apply(rnd: Round, found: Plan) -> None:
 
 
 def _last(result: Result, now: float) -> dict:
-    return {"at": now, "status": result.status, "detail": result.detail}
+    last = {"at": now, "status": result.status, "detail": result.detail}
+    if result.status in FAILED:
+        before = load_last()
+        streak = before.get("status") in FAILED and before.get("failing_since")
+        last["failing_since"] = streak or now
+    return last
+
+
+def failing_news(before: dict, after: dict) -> str | None:
+    """What to tell when every round has failed for a day, from how the
+    last round ended before this one and after it; None but in the first
+    round to find the failing that old."""
+    since = after.get("failing_since")
+    if since is None or after["at"] - since < FAILING_TOLD_AFTER_S:
+        return None
+    if (before.get("failing_since") == since
+            and before["at"] - since >= FAILING_TOLD_AFTER_S):
+        return None
+    day = datetime.fromtimestamp(since).strftime("%a %d %b, %H:%M")
+    return f"Every round since {day} has failed: {after['detail']}"
 
 
 # ----------------------------------------------------------------- on demand
@@ -709,7 +747,7 @@ def fetch_audio(name: str, root: Path | None = None, *,
     try:
         server = list_server(target_root)
     except (SyncError, json.JSONDecodeError) as exc:
-        return Result(status="unreachable", detail=str(exc))
+        return unlisted(exc)
     if name not in server:
         return Result(status="error", detail=f"{name} is not on the server")
     rnd = Round(target_root, root, load_base(), local_files(root), server,
