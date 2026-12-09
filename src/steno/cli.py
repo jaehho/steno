@@ -392,6 +392,9 @@ def _say_sync_state() -> None:
     if last:
         when = _dt.datetime.fromtimestamp(last["at"]).strftime("%H:%M:%S")
         print(f"sync: {last['status']} at {when} {last.get('detail', '')}".rstrip())
+        if since := last.get("failing_since"):
+            day = _dt.datetime.fromtimestamp(since).strftime("%a %d %b, %H:%M")
+            print(f"  every round since {day} has failed")
     else:
         print("sync: not run yet")
     kept = meeting_sync.conflicts_on_disk()
@@ -466,9 +469,12 @@ def _say_sync(result: meeting_sync.Result, dry_run: bool) -> None:
 def cmd_sync(args: argparse.Namespace) -> None:
     """Reconcile this device's meetings with STENO_SYNC_REMOTE."""
     load_dotenv(config_dir() / ".env")
+    before = meeting_sync.load_last()
     result = meeting_sync.sync(
         dry_run=args.dry_run, allow_deletes=args.allow_deletes
     )
+    if news := meeting_sync.failing_news(before, meeting_sync.load_last()):
+        print(news)
     if result.status == "off":
         print(f"sync is off: set {meeting_sync.REMOTE_ENV} in "
               "~/.config/steno/.env (an rclone remote and folder)")
@@ -480,6 +486,8 @@ def cmd_sync(args: argparse.Namespace) -> None:
     else:
         _say_sync(result, args.dry_run)
         if result.status == "error":
+            if not result.failed:
+                print(f"the server's answer was not usable: {result.detail}")
             sys.exit(1)
 
 

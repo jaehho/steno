@@ -70,8 +70,8 @@ from .notices import (
 from .retention import prune_audio
 from .session import Engine, Recording, paused_until, session_name
 from .state import clear_state, read_state, write_state
+from .sync import failing_news, load_last, session_dirs
 from .sync import remote as sync_remote
-from .sync import session_dirs
 from .sync import sync as sync_meetings
 
 log = logging.getLogger("steno.listen")
@@ -106,14 +106,16 @@ def prepare_sessions(root: Path | None) -> None:
     mark_all(session_dirs(root))
 
 
-def sync_once() -> None:
-    """Push and pull finished meetings once, and log what happened.
-    Never raises."""
+def sync_once() -> EngineError | None:
+    """Push and pull finished meetings once, and log what happened; the
+    error to tell when every round has now failed for a day (once a
+    streak). Never raises."""
+    before = load_last()
     try:
         result = sync_meetings()
     except Exception:
         log.exception("sync")
-        return
+        return None
     log.log(
         logging.WARNING if result.status in ("error", "held") else logging.INFO,
         "sync %s: pushed %s, pulled %s, trashed %s here and %s on the server, "
@@ -121,6 +123,8 @@ def sync_once() -> None:
         result.status, result.pushed, result.pulled, result.trashed_local,
         result.trashed_remote, result.conflicts, result.failed, result.detail,
     )
+    news = failing_news(before, load_last())
+    return None if news is None else EngineError("sync", news)
 
 
 # ------------------------------------------------------------ decisions
@@ -535,13 +539,15 @@ async def republish_forever(
 
 
 async def sync_forever(
-    first_s: float = SYNC_FIRST_S, every_s: float = SYNC_EVERY_S
+    tell: Callable[[EngineError], None],
+    first_s: float = SYNC_FIRST_S, every_s: float = SYNC_EVERY_S,
 ) -> None:
-    """Push finished meetings off the loop, when a remote is set."""
+    """Push finished meetings off the loop, when a remote is set, and
+    `tell` a sync that has failed for a day."""
     await asyncio.sleep(first_s)
     while True:
-        if sync_remote():
-            await asyncio.to_thread(sync_once)
+        if sync_remote() and (news := await asyncio.to_thread(sync_once)):
+            tell(news)
         await asyncio.sleep(every_s)
 
 
@@ -643,7 +649,7 @@ def run(
     log.info("listening, recording each meeting (pid %s)", os.getpid())
     try:
         asyncio.run(serve(engine, listener, [
-            republish_forever(state), sync_forever(),
+            republish_forever(state), sync_forever(listener.on_event),
         ]))
     finally:
         clear_state()

@@ -7,6 +7,7 @@ sharing it.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import shutil
@@ -16,7 +17,9 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from steno import cli, sync
+from steno import cli, listener, sync
+from steno.events import EngineError
+from steno.notices import error_notice
 from steno.sync import (
     CONFLICT,
     PULL,
@@ -402,6 +405,199 @@ class Devices(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in (self.server / OLD).iterdir()),
             ["meta.json", "summary.md", "transcript.jsonl", "you.wav"])
+
+
+class DevicesOnAServerWithoutHashes(Devices):
+    """Every two-device case again, on a server that keeps no hashes, as
+    a Nextcloud does for files copied into place on its disk (#53): its
+    listing names no sha1, so text files are hashed from a download."""
+
+    def setUp(self):
+        super().setUp()
+        rclone = sync._rclone
+        # What each round's `hashsum --download` fetched.
+        self.downloaded: list[list[str]] = []
+        self.sends_nothing = False
+
+        def without_hashes(args: list[str], *flags: str, **kw: str) -> str:
+            out = rclone(args, *flags, **kw)
+            if args[0] == "lsjson":
+                rows = json.loads(out)
+                for row in rows:
+                    row.pop("Hashes", None)
+                return json.dumps(rows)
+            if args[0] == "hashsum":
+                self.downloaded.append(
+                    sorted(line.split("  ", 1)[1] for line in out.splitlines())
+                )
+                return "" if self.sends_nothing else out
+            return out
+
+        patcher = mock.patch.object(sync, "_rclone", side_effect=without_hashes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_text_file_is_downloaded_to_hash_once(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.assertEqual(self.run_sync(self.a).status, "ok")
+        self.assertEqual(self.downloaded, [[
+            f"{OLD}/meta.json", f"{OLD}/summary.md", f"{OLD}/transcript.jsonl",
+        ]])
+        again = self.run_sync(self.a)
+        self.assertEqual((again.status, again.unchanged), ("ok", 4))
+        self.assertEqual(len(self.downloaded), 1)
+
+    def test_a_file_changed_on_the_server_to_the_same_size_comes_down(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.run_sync(self.b)
+        on_server = self.server / OLD / "summary.md"
+        on_server.write_bytes(b"# T\n")
+        os.utime(on_server, (NOW - 60, NOW - 60))
+        got = self.run_sync(self.b)
+        self.assertEqual(got.pulled, [f"{OLD}/summary.md"])
+        self.assertEqual((self.b / OLD / "summary.md").read_bytes(), b"# T\n")
+
+    def test_a_server_that_lists_a_file_and_sends_none_is_an_error(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.sends_nothing = True
+        got = self.run_sync(self.b)
+        self.assertEqual(got.status, "error")
+        self.assertIn("sent none of it", got.detail)
+        self.assertFalse((self.b / OLD).exists())
+
+    def test_a_name_that_ends_in_a_space_is_hashed(self):
+        self.meeting(self.a, **{"notes.md ": b"n", "meta.json": b"{}"})
+        self.run_sync(self.a)
+        got = self.run_sync(self.b)
+        self.assertEqual((got.status, len(got.pulled)), ("ok", 2))
+        self.assertEqual((self.b / OLD / "notes.md ").read_bytes(), b"n")
+
+    def test_a_cache_that_cannot_be_saved_costs_a_download(self):
+        self.meeting(self.a)
+        self.run_sync(self.a)
+        self.state_file(self.a).with_name(sync.HASHES_FILENAME).mkdir()
+        with self.assertLogs("steno.sync", "WARNING"):
+            got = self.run_sync(self.a)
+        self.assertEqual((got.status, got.unchanged), ("ok", 4))
+        with self.assertLogs("steno.sync", "WARNING"):
+            self.run_sync(self.a)
+        self.assertEqual(len(self.downloaded), 2)
+        self.assertEqual(list(self.state_file(self.a).parent.glob("*.tmp")), [])
+
+
+class TestFailingRounds(unittest.TestCase):
+    """A sync that keeps failing is told once it has failed for a day."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        (self.tmp / "sessions").mkdir()
+        self.failure: sync.SyncError | None = None
+        for patcher in (
+            mock.patch.object(sync, "read_state", return_value={}),
+            mock.patch.object(sync, "_rclone", side_effect=self.rclone),
+            mock.patch.object(shutil, "which", return_value="/usr/bin/rclone"),
+            mock.patch.dict(os.environ, {
+                sync.REMOTE_ENV: "server:Steno/sessions",
+                "XDG_STATE_HOME": str(self.tmp / "state"),
+            }),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def rclone(self, *_args: object, **_kw: object) -> str:
+        if self.failure is not None:
+            raise self.failure
+        return "[]"
+
+    def round_at(self, hours: float) -> str | None:
+        """A round `hours` after NOW, and what it would tell."""
+        before = sync.load_last()
+        sync.sync(self.tmp / "sessions", now=NOW + hours * 3600)
+        return sync.failing_news(before, sync.load_last())
+
+    def told_at(self, *hours: float) -> list[float]:
+        return [h for h in hours if self.round_at(h) is not None]
+
+    def test_a_day_of_failed_rounds_is_told_once(self):
+        self.failure = sync.SyncError("no route to host", code=1)
+        self.assertEqual(self.told_at(0, 1, 2, 3, 4, 23.9, 24, 24.2, 48), [24])
+        self.assertEqual(sync.load_last()["failing_since"], NOW)
+        self.assertIn("no route to host", sync.load_last()["detail"])
+
+    def test_a_clock_set_back_does_not_tell_again(self):
+        self.failure = sync.SyncError("timeout")
+        self.assertEqual(self.told_at(0, 1, 2, 3, 4, 24, 23.5, 24.2), [24])
+
+    def test_a_laptop_that_slept_offline_waits_for_an_hour_of_rounds(self):
+        self.failure = sync.SyncError("timeout")
+        self.assertEqual(self.told_at(0, 72, 72.2, 72.4, 72.6, 72.8, 73), [72.8])
+
+    def test_a_round_that_works_ends_the_streak(self):
+        self.failure = sync.AnswerError("the server listed a but sent none of it")
+        self.round_at(0)
+        self.assertEqual(sync.load_last()["status"], "error")
+        self.failure = None
+        self.round_at(20)
+        self.assertNotIn("failing_since", sync.load_last())
+        self.failure = sync.SyncError("timeout")
+        self.assertEqual(self.told_at(30, 31, 32, 33, 34, 50, 54, 55), [54])
+        self.assertEqual(sync.load_last()["failing_since"], NOW + 30 * 3600)
+
+    def test_a_round_run_by_hand_tells_in_the_terminal(self):
+        self.failure = sync.SyncError("timeout")
+        self.told_at(0, 1, 2, 3, 4)
+        root = self.tmp / "sessions"
+        real = sync.sync
+        printed: list[str] = []
+        with (
+            mock.patch.object(cli.meeting_sync, "sync",
+                              lambda **kw: real(root, now=NOW + 25 * 3600, **kw)),
+            mock.patch("builtins.print", lambda *a, **_k: printed.append(" ".join(map(str, a)))),
+            self.assertRaises(SystemExit),
+        ):
+            cli.cmd_sync(argparse.Namespace(dry_run=False, allow_deletes=False))
+        self.assertTrue(printed[0].startswith("Every round since"), printed)
+        self.assertIsNone(self.round_at(26))
+
+    def test_the_listen_loop_tells_what_a_round_returns(self):
+        news = EngineError("sync", "Every round since then has failed")
+        rounds = iter([news])
+        told: list[EngineError] = []
+
+        async def loop() -> None:
+            task = asyncio.create_task(
+                listener.sync_forever(told.append, first_s=0, every_s=0))
+            while not told:
+                await asyncio.sleep(0.01)
+            # Rounds that return nothing go on without telling anything.
+            await asyncio.sleep(0.05)
+            task.cancel()
+
+        with (
+            mock.patch.object(listener, "sync_remote", return_value="server:x"),
+            mock.patch.object(listener, "sync_once",
+                              side_effect=lambda: next(rounds, None)),
+        ):
+            asyncio.run(asyncio.wait_for(loop(), 5))
+        self.assertEqual(told, [news])
+
+    def test_the_listener_hands_on_what_to_tell(self):
+        self.failure = sync.SyncError("timeout")
+        self.told_at(0, 1, 2, 3)
+        root = self.tmp / "sessions"
+        with mock.patch.object(listener, "sync_meetings",
+                               side_effect=lambda: sync.sync(root, now=self.now)):
+            self.now = NOW + 4 * 3600
+            self.assertIsNone(listener.sync_once())
+            self.now = NOW + 25 * 3600
+            told = listener.sync_once() or self.fail("nothing was told")
+        notice = error_notice(told.where, told.message) or self.fail("no notice")
+        self.assertEqual(notice.title, "Meetings are not syncing")
 
 
 class TestCommand(unittest.TestCase):
