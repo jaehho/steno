@@ -50,8 +50,9 @@ BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC
 
 
 class PrivateBus:
-    """A dbus-daemon of its own, in `folder`, standing in for the
-    system bus; `connect()` gives a client of it."""
+    """A dbus-daemon of its own, set up in `folder` with its socket in
+    /tmp, standing in for the system bus; `connect()` gives a client
+    of it."""
 
     def __init__(self, folder: Path) -> None:
         (folder / "services").mkdir()
@@ -158,8 +159,10 @@ class TestNamesZone(unittest.TestCase):
 class TestWatchZone(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.folder = Path(self._tmp.name)
         self.bus = PrivateBus(self.folder)
+        self.addCleanup(self.bus.stop)
         self.listener = self.bus.connect()
         self.timedated = self.bus.connect()
         self.heard = 0
@@ -174,8 +177,6 @@ class TestWatchZone(unittest.TestCase):
         self.listener.signal_unsubscribe(self.watch)
         self.listener.close_sync(None)
         self.timedated.close_sync(None)
-        self.bus.stop()
-        self._tmp.cleanup()
 
     def _on_change(self) -> None:
         self.heard += 1

@@ -84,6 +84,7 @@ class TestZoneChange(unittest.TestCase):
         self.addCleanup(set_zone, os.environ.get("TZ"))
         set_zone(BEFORE)
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         tmp = Path(self._tmp.name)
         self.started = datetime.now(ZoneInfo(AFTER)).replace(
             tzinfo=None, microsecond=0
@@ -91,6 +92,7 @@ class TestZoneChange(unittest.TestCase):
         self.folder = make_meeting(tmp / "sessions", self.started)
         (tmp / "bus").mkdir()
         self.bus = PrivateBus(tmp / "bus")
+        self.addCleanup(self.bus.stop)
         self.listener = self.bus.connect()
         self.timedated = self.bus.connect()
         self.app = StubApp()
@@ -117,8 +119,6 @@ class TestZoneChange(unittest.TestCase):
         settle()
         self.listener.close_sync(None)
         self.timedated.close_sync(None)
-        self.bus.stop()
-        self._tmp.cleanup()
 
     def row(self) -> Gtk.ListBoxRow:
         row = self.window.sidebar.list.get_row_at_index(0)
@@ -156,8 +156,10 @@ class TestFollowZone(unittest.TestCase):
             set_env, SYSTEM_BUS_ENV, os.environ.get(SYSTEM_BUS_ENV)
         )
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.bus = PrivateBus(self.tmp)
+        self.addCleanup(self.bus.stop)
         self.timedated = self.bus.connect()
         self.told = 0
         self.app = self.make_app(self.bus.address)
@@ -168,8 +170,6 @@ class TestFollowZone(unittest.TestCase):
         for connection in (self.app._zone_bus, self.timedated):
             if connection is not None and not connection.is_closed():
                 connection.close_sync(None)
-        self.bus.stop()
-        self._tmp.cleanup()
 
     def make_app(self, system_bus: str) -> App:
         """An app whose window only counts what it is told, after the
@@ -205,7 +205,7 @@ class TestFollowZone(unittest.TestCase):
         self.assertTrue(wait_until(steno.is_closed))
 
     def test_without_a_system_bus_steno_says_so_and_goes_on(self):
-        missing = f"unix:path={self.tmp / 'no-bus'}"
+        missing = "unix:path=/nonexistent/steno-tests/no-system-bus"
         with self.assertLogs("steno.gui.app", "WARNING") as said:
             app = self.make_app(missing)
         self.assertIsNone(app._zone_bus)
