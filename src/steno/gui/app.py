@@ -441,8 +441,12 @@ class App(Adw.Application):
         if sync_remote() and not any(
             w.is_alive() for w in self._sync_workers
         ):
+            def work() -> None:
+                if news := sync_once():
+                    GLib.idle_add(self._on_event, news)
+
             worker = threading.Thread(
-                target=sync_once, name="steno-sync", daemon=True
+                target=work, name="steno-sync", daemon=True
             )
             self._sync_workers = [worker]
             worker.start()

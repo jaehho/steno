@@ -25,6 +25,7 @@ ERROR_NOTICES = {
     "transcribe": "Your side was not transcribed",
     "capture": "Could not start recording",
     "engine": "Steno hit an error",
+    "sync": "Meetings are not syncing",
 }
 ERROR_NOTICE_EVERY_S = 60
 

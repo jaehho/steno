@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import shutil
 import socket
@@ -34,6 +35,8 @@ from .retention import AUDIO_FILES, delete_session
 from .state import read_state
 from .summarize import iter_sessions, sessions_root
 
+log = logging.getLogger("steno.sync")
+
 REMOTE_ENV = "STENO_SYNC_REMOTE"
 AUDIO_DAYS_ENV = "STENO_SYNC_AUDIO_DAYS"
 DEFAULT_AUDIO_DAYS = 30
@@ -48,6 +51,9 @@ LAST_FILE = "meta.json"
 
 TRASH_DIR = ".trash"
 STATE_FILENAME = "sync.json"
+# The sha1 of each server file the server keeps none for, as hashed from a
+# download, beside the size and time it was listed with then.
+HASHES_FILENAME = "sync-hashes.json"
 LOCK_FILENAME = "sync.lock"
 STATE_VERSION = 2
 
@@ -61,6 +67,14 @@ CONFLICT_MARK = ".conflict-"
 # held back (never fewer than MIN_HELD).
 HELD_SHARE = 4
 MIN_HELD = 2
+
+# Rounds that end so are failing. Once every round has failed for a day,
+# and for at least an hour of the app's rounds, so a laptop that slept
+# offline is not news the moment it wakes, the person is told, once a
+# streak (`failing_news`).
+FAILED = ("unreachable", "error")
+FAILING_TOLD_AFTER_S = SECONDS_PER_DAY
+FAILING_TOLD_AFTER_ROUNDS = 6
 
 LIST_FLAGS = ("--retries", "1", "--contimeout", "10s", "--timeout", "30s")
 MOVE_FLAGS = ("--retries", "2", "--contimeout", "30s", "--timeout", "5m",
@@ -137,6 +151,12 @@ class SyncError(Exception):
     def __init__(self, message: str, code: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class AnswerError(SyncError):
+    """The server answered, and the answer cannot be used: a round that
+    meets one ends as an error, where rclone's own failure, most often the
+    network, ends it unreachable."""
 
 
 class StaleError(Exception):
@@ -278,7 +298,8 @@ def load_base() -> Files:
 
 
 def load_last() -> dict:
-    """How the last round ended: {"at", "status", "detail"}, or {}."""
+    """How the last round ended: {"at", "status", "detail"}, and
+    "failing_since" when it failed, or {}."""
     last = _read_state_file().get("last")
     return last if isinstance(last, dict) else {}
 
@@ -401,11 +422,11 @@ def order_actions(actions: list[Action]) -> list[Action]:
 
 # ------------------------------------------------------------------- the shell
 
-def _rclone(args: list[str], *flags: str) -> str:
+def _rclone(args: list[str], *flags: str, stdin: str | None = None) -> str:
     try:
         done = subprocess.run(
             ["rclone", *args, *flags], capture_output=True, text=True,
-            timeout=RCLONE_TIMEOUT_S, check=False,
+            input=stdin, timeout=RCLONE_TIMEOUT_S, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SyncError(str(exc)) from exc
@@ -416,7 +437,12 @@ def _rclone(args: list[str], *flags: str) -> str:
 
 
 def list_server(target_root: str) -> Files:
-    """What the server holds. An absent folder is an empty server."""
+    """What the server holds. An absent folder is an empty server.
+
+    A text file the server keeps no sha1 for (a Nextcloud keeps none for
+    a file copied into place on its disk rather than uploaded, #53) is
+    hashed from a download, once for each size and time it is listed with.
+    """
     try:
         out = _rclone(["lsjson", "-R", "--files-only", "--hash",
                        "--hash-type", "sha1", target_root], *LIST_FLAGS)
@@ -425,6 +451,7 @@ def list_server(target_root: str) -> Files:
             raise
         return {}
     found: Files = {}
+    unhashed: dict[str, list[str]] = {}
     for entry in json.loads(out):
         parts = entry["Path"].split("/")
         if len(parts) != PATH_PARTS or parts[0].startswith("."):
@@ -433,13 +460,68 @@ def list_server(target_root: str) -> Files:
         if is_unsynced(rel):
             continue
         sha1 = (entry.get("Hashes") or {}).get("sha1")
-        if not is_audio(rel) and sha1 is None:
-            raise SyncError(  # noqa: TRY003 - the message is the point
-                f"the server gave no sha1 for {entry['Path']}")
-        found.setdefault(session, {})[rel] = (
-            str(entry["Size"]) if is_audio(rel) else sha1
-        )
+        if is_audio(rel):
+            found.setdefault(session, {})[rel] = str(entry["Size"])
+        elif sha1 is None:
+            unhashed[entry["Path"]] = [str(entry["Size"]), entry["ModTime"]]
+        else:
+            found.setdefault(session, {})[rel] = sha1
+    for path, sha1 in hashed_by_download(target_root, unhashed).items():
+        session, rel = path.split("/")
+        found.setdefault(session, {})[rel] = sha1
     return found
+
+
+def hashed_by_download(target_root: str,
+                       unhashed: dict[str, list[str]]) -> dict[str, str]:
+    """The sha1 of each server file in `unhashed` (path: [size, time]),
+    from `HASHES_FILENAME` where it was listed with the same size and
+    time before, else from a download."""
+    path = state_dir() / HASHES_FILENAME
+    try:
+        before = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        before = {}
+    if not isinstance(before, dict):
+        before = {}
+    known = {
+        name: str(entry[-1]) for name, entry in before.items()
+        if isinstance(entry, list) and entry[:-1] == unhashed.get(name)
+    }
+    missing = sorted(set(unhashed) - set(known))
+    if missing:
+        fetched = sha1_by_download(target_root, missing)
+        if absent := sorted(set(missing) - set(fetched)):
+            raise AnswerError(  # noqa: TRY003 - the message is the point
+                f"the server listed {absent[0]} but sent none of it")
+        known.update(fetched)
+    after = {name: [*listed, known[name]] for name, listed in unhashed.items()}
+    if after != before:
+        # Only a saving: a cache that cannot be written is downloaded again.
+        # `steno fetch` takes no lock, hence a scratch file of this process.
+        scratch = path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            scratch.write_text(json.dumps(after, indent=2) + "\n")
+            scratch.replace(path)
+        except OSError:
+            log.warning("sync: could not save %s", path, exc_info=True)
+            scratch.unlink(missing_ok=True)
+    return {name: known[name] for name in unhashed}
+
+
+def sha1_by_download(target_root: str, paths: list[str]) -> dict[str, str]:
+    """`paths` under `target_root`, downloaded and hashed by rclone."""
+    # Raw, because `--files-from` strips the spaces a name may end in.
+    out = _rclone(["hashsum", "sha1", "--download", "--files-from-raw", "-",
+                   target_root], *LIST_FLAGS,
+                  stdin="".join(f"{name}\n" for name in paths))
+    sums: dict[str, str] = {}
+    for line in out.splitlines():
+        digest, _, name = line.partition("  ")
+        if name:
+            sums[name] = digest
+    return sums
 
 
 def copy_file(source: str, target: str) -> None:
@@ -576,7 +658,7 @@ def _run_round(root: Path | None, target_root: str, *, dry_run: bool,
     try:
         server = list_server(target_root)
     except (SyncError, json.JSONDecodeError) as exc:
-        result = Result(status="unreachable", detail=str(exc))
+        result = unlisted(exc)
         if not dry_run:
             save_state(load_base(), _last(result, now))
         return result
@@ -598,6 +680,13 @@ def _run_round(root: Path | None, target_root: str, *, dry_run: bool,
     _apply(rnd, found)
     save_state(rnd.base, _last(rnd.result, now))
     return rnd.result
+
+
+def unlisted(exc: SyncError | json.JSONDecodeError) -> Result:
+    """How a round ends that could not list the server."""
+    reached = isinstance(exc, (AnswerError, json.JSONDecodeError))
+    return Result(status="error" if reached else "unreachable",
+                  detail=str(exc))
 
 
 def _describe(result: Result, actions: list[Action]) -> None:
@@ -633,7 +722,31 @@ def _apply(rnd: Round, found: Plan) -> None:
 
 
 def _last(result: Result, now: float) -> dict:
-    return {"at": now, "status": result.status, "detail": result.detail}
+    last = {"at": now, "status": result.status, "detail": result.detail}
+    if result.status in FAILED:
+        before = load_last()
+        streak = before.get("status") in FAILED and "failing_since" in before
+        since = before["failing_since"] if streak else now
+        rounds = before.get("failing_rounds", 1) + 1 if streak else 1
+        last |= {
+            "failing_since": since,
+            "failing_rounds": rounds,
+            # Kept once set, so a clock set back cannot tell a streak twice.
+            "failing_told": bool(streak and before.get("failing_told")) or (
+                now - since >= FAILING_TOLD_AFTER_S
+                and rounds >= FAILING_TOLD_AFTER_ROUNDS),
+        }
+    return last
+
+
+def failing_news(before: dict, after: dict) -> str | None:
+    """What to tell of a failing sync, from how the last round ended
+    before this one and after it: a line in the round that makes the
+    streak `failing_told`, else None."""
+    if not after.get("failing_told") or before.get("failing_told"):
+        return None
+    day = datetime.fromtimestamp(after["failing_since"]).strftime("%a %d %b, %H:%M")
+    return f"Every round since {day} has failed: {after['detail']}"
 
 
 # ----------------------------------------------------------------- on demand
@@ -649,7 +762,7 @@ def fetch_audio(name: str, root: Path | None = None, *,
     try:
         server = list_server(target_root)
     except (SyncError, json.JSONDecodeError) as exc:
-        return Result(status="unreachable", detail=str(exc))
+        return unlisted(exc)
     if name not in server:
         return Result(status="error", detail=f"{name} is not on the server")
     rnd = Round(target_root, root, load_base(), local_files(root), server,
