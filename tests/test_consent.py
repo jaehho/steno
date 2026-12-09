@@ -23,7 +23,7 @@ from steno.events import (
     MeetingKept,
     MeetingStarted,
 )
-from tests.test_sidebar_menu import ROOT, SCRUBBED, start_broadway
+from tests.test_sidebar_menu import ROOT, SCRUBBED, broadway_runtime, start_broadway
 
 APP = "ZOOM VoiceEngine"
 
@@ -196,7 +196,7 @@ class TestKeepOrDiscard(unittest.TestCase):
 
 class TestOnBroadway(unittest.TestCase):
     def test_the_recording_notice_in_the_app_on_broadway(self):
-        with tempfile.TemporaryDirectory() as runtime:
+        with broadway_runtime() as runtime:
             server, number = start_broadway(runtime)
             if server is None:
                 self.skipTest("no gtk4-broadwayd to open windows on")
