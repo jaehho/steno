@@ -230,6 +230,25 @@ class TestCancelFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             echo.cancel_file(a, b)
 
+    def test_a_file_cut_short_is_cleaned_as_far_as_it_goes(self):
+        """A header can claim more audio than the file holds: a copy cut
+        short, or a writer that never came back to its header."""
+        rng = numpy.random.default_rng(3)
+        far = (rng.standard_normal(16000 * 20) * 0.1).astype("float32")
+        room = numpy.zeros(400, dtype="float32")
+        room[120] = 0.6
+        mic_path = self.write("you.wav", numpy.convolve(far, room)[:len(far)])
+        ref_path = self.write("them.wav", far)
+        whole = mic_path.read_bytes()
+        mic_path.write_bytes(whole[:-10001])
+
+        result = echo.cancel_file(mic_path, ref_path)
+
+        held = (len(whole) - 44 - 10001) // 2
+        self.assertAlmostEqual(result.seconds, held / 16000)
+        with wave.open(str(playback.clean_path(mic_path))) as handle:
+            self.assertEqual(handle.getnframes(), held)
+
 
 @needs_numpy
 class TestNonlinearResidual(unittest.TestCase):

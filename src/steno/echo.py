@@ -138,7 +138,7 @@ class _Wav:
     def __init__(self, handle: wave.Wave_read) -> None:
         self._handle = handle
         self.rate = handle.getframerate()
-        self._frames = handle.getnframes()
+        self._frames = _frames_held(handle)
 
     def __len__(self) -> int:
         return self._frames
@@ -152,6 +152,32 @@ class _Wav:
         self._handle.setpos(start)
         raw = self._handle.readframes(stop - start)
         return np.frombuffer(raw, dtype="<i2").astype("float32") / 32768.0
+
+
+def _frames_held(handle: wave.Wave_read) -> int:
+    """The whole frames the file holds, which a file cut short, or one
+    whose writer never came back to its header, has fewer of than its
+    header says."""
+    size = handle.getsampwidth() * handle.getnchannels()
+    claimed = handle.getnframes()
+
+    def held(frames: int) -> bool:
+        handle.setpos(frames - 1)
+        try:
+            return len(handle.readframes(1)) == size
+        except RuntimeError:  # wave's word for a seek past the RIFF chunk
+            return False
+
+    if claimed == 0 or held(claimed):
+        return claimed
+    fewest, most = 0, claimed - 1
+    while fewest < most:
+        middle = (fewest + most + 1) // 2
+        if held(middle):
+            fewest = middle
+        else:
+            most = middle - 1
+    return fewest
 
 
 @contextmanager
@@ -399,8 +425,8 @@ def _filtered(mic, ref, rate: int, delay: int | Track, measured: _Measured):
         # one before it.
         lo = max(0, at - n)
         far = _align_span(ref, ahead, lo, end)
-        heard = np.asarray(mic[at:end], dtype="float32")
-        out = heard.copy()
+        heard = np.asarray(mic[at:end])
+        out = np.array(heard, dtype="float32")
         estimated = np.zeros_like(out)
         for m in range(max(1, at // n), min(blocks, end // n)):
             block = far[(m - 1) * n - lo:(m + 1) * n - lo]
@@ -694,12 +720,15 @@ def gate_far_dominant(residual, far, rate: int):
     A hangover keeps the last syllable of your own speech through a brief dip
     in the ratio, and the mute edges fade so the gate does not click. Length
     is preserved: every offset in the transcript is measured against the mic.
-    Returns ``(gated, muted seconds)``.
+    `far` is the playback aligned to `residual`; a shorter one counts as
+    silence past its end, as `align` pads it. Returns ``(gated, muted
+    seconds)``.
     """
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
     gate = _Gate(rate)
-    opened = gate.feed(np.asarray(residual, dtype="float32"), np.asarray(far, dtype="float32"))
+    residual = np.asarray(residual, dtype="float32")
+    opened = gate.feed(residual, align(far, 0, len(residual)))
     return np.concatenate([opened, gate.finish()]), gate.muted_s
 
 
