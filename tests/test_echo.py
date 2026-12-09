@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest import mock
 
 from steno import echo, playback
 
@@ -229,6 +230,25 @@ class TestCancelFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             echo.cancel_file(a, b)
 
+    def test_a_file_cut_short_is_cleaned_as_far_as_it_goes(self):
+        """A header can claim more audio than the file holds: a copy cut
+        short, or a writer that never came back to its header."""
+        rng = numpy.random.default_rng(3)
+        far = (rng.standard_normal(16000 * 20) * 0.1).astype("float32")
+        room = numpy.zeros(400, dtype="float32")
+        room[120] = 0.6
+        mic_path = self.write("you.wav", numpy.convolve(far, room)[:len(far)])
+        ref_path = self.write("them.wav", far)
+        whole = mic_path.read_bytes()
+        mic_path.write_bytes(whole[:-10001])
+
+        result = echo.cancel_file(mic_path, ref_path)
+
+        held = (len(whole) - 44 - 10001) // 2
+        self.assertAlmostEqual(result.seconds, held / 16000)
+        with wave.open(str(playback.clean_path(mic_path))) as handle:
+            self.assertEqual(handle.getnframes(), held)
+
 
 @needs_numpy
 class TestNonlinearResidual(unittest.TestCase):
@@ -350,6 +370,48 @@ class TestNonlinearResidual(unittest.TestCase):
         self.assertEqual(mic_path.read_bytes(), original)
         self.assertTrue(playback.clean_path(mic_path).is_file())
         self.assertGreater(result.muted_s, 0.0)
+
+    def test_the_stretches_a_pass_takes_change_nothing(self):
+        """Taken a stretch at a time, so that hours fit in memory (#56),
+        a meeting comes out as it does taken whole."""
+        mic = self.echoed + self.near()
+        delay = echo.estimate_delay(mic, self.far, self.rate)
+        whole = echo.cancel(mic, self.far, self.rate, delay)
+        self.assertGreater(whole[2], 0.0)
+        with mock.patch.object(echo, "STRETCH_BLOCKS", 3):
+            stretched = echo.cancel(mic, self.far, self.rate, delay)
+        numpy.testing.assert_array_equal(stretched[0], whole[0])
+        self.assertEqual(stretched[1:], whole[1:])
+
+    def test_a_file_is_cleaned_as_its_samples_are(self):
+        """Read and written a stretch at a time, a file comes out as its
+        samples do in memory."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tracks = {}
+        for name, samples in (("you.wav", self.echoed + self.near()), ("them.wav", self.far)):
+            quantised = (numpy.clip(samples, -1, 1) * 32767).astype("<i2")
+            tracks[name] = Path(tmp.name, name)
+            with wave.open(str(tracks[name]), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(self.rate)
+                handle.writeframes(quantised.tobytes())
+            tracks[name + " samples"] = quantised.astype("float32") / 32768.0
+        lag = [(0, 120)]
+        with mock.patch.object(echo, "STRETCH_BLOCKS", 3), \
+             mock.patch.object(echo, "delay_track", return_value=lag):
+            result = echo.cancel_file(tracks["you.wav"], tracks["them.wav"])
+        cleaned, erle, muted = echo.cancel(
+            tracks["you.wav samples"], tracks["them.wav samples"], self.rate, lag
+        )
+        with wave.open(str(playback.clean_path(tracks["you.wav"]))) as handle:
+            written = numpy.frombuffer(handle.readframes(handle.getnframes()), "<i2")
+        expected = (numpy.clip(cleaned, -1, 1) * 32767.0).astype("<i2")
+        numpy.testing.assert_array_equal(written, expected)
+        self.assertEqual((result.erle_db, result.muted_s), (erle, muted))
+        self.assertEqual(sorted(p.name for p in Path(tmp.name).iterdir()),
+                         ["them.wav", "you.clean.wav", "you.wav"])
 
 
 if __name__ == "__main__":

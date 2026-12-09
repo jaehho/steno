@@ -22,8 +22,9 @@ original.
 from __future__ import annotations
 
 import wave
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .playback import clean_path
@@ -106,6 +107,9 @@ TRACK_MIN_STEP_S = 0.001
 ALIGN_MARGIN_S = 0.02
 # RMS below which a block of reference audio counts as nothing playing.
 ACTIVITY_FLOOR = 1e-3
+# Blocks of each track a pass holds at once: 65 s at 16 kHz, a few MB. A
+# meeting is never in memory whole; whole, six hours took 15 GB (#56).
+STRETCH_BLOCKS = 1024
 
 
 @dataclass(frozen=True)
@@ -127,27 +131,83 @@ class Cancellation:
         return self.erle_db >= ERLE_WORTHWHILE_DB
 
 
-def _read(path: Path):
-    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+class _Wav:
+    """A 16-bit mono WAV file, sliced as the float32 array a whole read
+    would give but read only a slice at a time."""
 
+    def __init__(self, handle: wave.Wave_read) -> None:
+        self._handle = handle
+        self.rate = handle.getframerate()
+        self._frames = _frames_held(handle)
+
+    def __len__(self) -> int:
+        return self._frames
+
+    def __getitem__(self, span: slice):
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        start, stop, _ = span.indices(self._frames)
+        if stop <= start:
+            return np.zeros(0, dtype="float32")
+        self._handle.setpos(start)
+        raw = self._handle.readframes(stop - start)
+        return np.frombuffer(raw, dtype="<i2").astype("float32") / 32768.0
+
+
+def _frames_held(handle: wave.Wave_read) -> int:
+    """The whole frames the file holds, which a file cut short, or one
+    whose writer never came back to its header, has fewer of than its
+    header says."""
+    size = handle.getsampwidth() * handle.getnchannels()
+    claimed = handle.getnframes()
+
+    def held(frames: int) -> bool:
+        handle.setpos(frames - 1)
+        try:
+            return len(handle.readframes(1)) == size
+        except RuntimeError:  # wave's word for a seek past the RIFF chunk
+            return False
+
+    if claimed == 0 or held(claimed):
+        return claimed
+    fewest, most = 0, claimed - 1
+    while fewest < most:
+        middle = (fewest + most + 1) // 2
+        if held(middle):
+            fewest = middle
+        else:
+            most = middle - 1
+    return fewest
+
+
+@contextmanager
+def _open(path: Path) -> Iterator[_Wav]:
     with wave.open(str(path)) as handle:
         if handle.getsampwidth() != SAMPLE_WIDTH_16BIT or handle.getnchannels() != 1:
             msg = f"{path.name}: expected 16-bit mono"
             raise ValueError(msg)
-        rate = handle.getframerate()
-        raw = handle.readframes(handle.getnframes())
-    return np.frombuffer(raw, dtype="<i2").astype("float32") / 32768.0, rate
+        yield _Wav(handle)
 
 
-def _write(path: Path, samples, rate: int) -> None:
+def _write(path: Path, chunks: Iterable, rate: int) -> None:
+    """Write `chunks` of samples as one 16-bit WAV, under a scratch name
+    until the last is in: sync never sends a `.tmp`, and a track cleaned
+    halfway never takes the clean copy's name."""
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    clipped = np.clip(samples, -1.0, 1.0)
-    with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(rate)
-        handle.writeframes((clipped * 32767.0).astype("<i2").tobytes())
+    scratch = path.with_name(path.name + ".tmp")
+    try:
+        with wave.open(str(scratch), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(SAMPLE_WIDTH_16BIT)
+            handle.setframerate(rate)
+            for chunk in chunks:
+                clipped = np.clip(chunk, -1.0, 1.0)
+                handle.writeframes((clipped * 32767.0).astype("<i2").tobytes())
+        scratch.replace(path)
+    except BaseException:
+        scratch.unlink(missing_ok=True)
+        raise
 
 
 # Where the microphone's lag behind the reference changes: (first sample,
@@ -283,84 +343,146 @@ def cancel(mic, ref, rate: int, delay: int | Track, suppress: bool = True):
     """
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    n = BLOCK
-    bins = n + 1
+    measured, gate, chunks = _two_passes(mic, ref, rate, delay, suppress)
+    out = np.concatenate(list(chunks))
+    return out, measured.erle, gate.muted_s if gate else 0.0
 
-    aligned = align_ahead(ref, delay, rate, len(mic))
-    blocks = len(mic) // n
-    out = np.array(mic, dtype="float32", copy=True)
-    if blocks < MIN_BLOCKS:
-        return out, 0.0, 0.0
-    estimated = np.zeros_like(out)
 
-    weights = np.zeros((PARTITIONS, bins), dtype="complex128")
-    history = np.zeros((PARTITIONS, bins), dtype="complex128")
-    power = np.zeros(bins)
-    energy_in = 0.0
-    energy_out = 0.0
+@dataclass
+class _Measured:
+    """What the linear stage did over the file."""
+
+    energy_in: float = 0.0
+    energy_out: float = 0.0
     # Per-block estimate/far gains, from blocks where the filter was not
     # making the signal worse. A diverged filter inflates estimate energy and
     # would turn the far proxy into a mute-everything knob.
-    gains: list[float] = []
+    gains: list[float] = field(default_factory=list)
+
+    @property
+    def erle(self) -> float:
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        if self.energy_in > 0 and self.energy_out > 0:
+            return 10.0 * float(np.log10(self.energy_in / self.energy_out))
+        return 0.0
+
+    @property
+    def path_gain(self) -> float:
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        return float(np.median(self.gains)) if self.gains else 0.0
+
+
+def _two_passes(mic, ref, rate: int, delay: int | Track, suppress: bool):
+    """What the filter measured over the whole file, the relative gate if
+    one applies, and the cleaned microphone to come, in stretches.
+
+    Suppression needs a gain only the whole file gives, so the filter runs
+    twice: once to measure, then again as the stretches are taken, rather
+    than keep its output of the whole file in memory (#56).
+    """
+    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+    measured = _Measured()
+    if len(mic) // BLOCK < MIN_BLOCKS:
+        return measured, None, iter([np.array(mic[:], dtype="float32")])
+    for _stretch in _filtered(mic, ref, rate, delay, measured):
+        pass
+    if not suppress:
+        again = _filtered(mic, ref, rate, delay, _Measured())
+        return measured, None, (residual for residual, _estimate, _far in again)
+    # The relative gate only applies when the filter actually found echo.
+    # On headphones the far track is still "active", and gating on its
+    # level alone would punch holes in your own voice.
+    gate = _Gate(rate) if measured.erle >= ERLE_WORTHWHILE_DB else None
+    again = _filtered(mic, ref, rate, delay, _Measured())
+    return measured, gate, _cleaned(again, measured.path_gain, gate)
+
+
+def _filtered(mic, ref, rate: int, delay: int | Track, measured: _Measured):
+    """The microphone less the filter's estimate of the echo, a stretch of
+    `STRETCH_BLOCKS` blocks at a time, in order: `(residual, estimate,
+    far)`, `far` being the reference aligned to the stretch. Adds what the
+    filter measures to `measured`."""
+    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+    n = BLOCK
+    bins = n + 1
+    length = len(mic)
+    blocks = length // n
+    ahead = _ahead(delay, rate)
+    weights = np.zeros((PARTITIONS, bins), dtype="complex128")
+    history = np.zeros((PARTITIONS, bins), dtype="complex128")
+    power = np.zeros(bins)
     # Below this the speakers were silent, and a silent block cancels perfectly
     # for reasons that say nothing about the filter.
     floor = ACTIVITY_FLOOR ** 2 * n
 
-    for m in range(1, blocks):
-        block = aligned[(m - 1) * n:(m + 1) * n]
-        history = np.roll(history, 1, axis=0)
-        history[0] = np.fft.rfft(block)
+    for at in range(0, length, STRETCH_BLOCKS * n):
+        end = min(length, at + STRETCH_BLOCKS * n)
+        # One block before the stretch too: each block is filtered with the
+        # one before it.
+        lo = max(0, at - n)
+        far = _align_span(ref, ahead, lo, end)
+        heard = np.asarray(mic[at:end])
+        out = np.array(heard, dtype="float32")
+        estimated = np.zeros_like(out)
+        for m in range(max(1, at // n), min(blocks, end // n)):
+            block = far[(m - 1) * n - lo:(m + 1) * n - lo]
+            history = np.roll(history, 1, axis=0)
+            history[0] = np.fft.rfft(block)
 
-        estimate = np.fft.irfft(np.sum(weights * history, axis=0))[n:]
-        near = mic[m * n:(m + 1) * n]
-        residual = near - estimate
-        out[m * n:(m + 1) * n] = residual
-        estimated[m * n:(m + 1) * n] = estimate
+            estimate = np.fft.irfft(np.sum(weights * history, axis=0))[n:]
+            near = heard[m * n - at:(m + 1) * n - at]
+            residual = near - estimate
+            out[m * n - at:(m + 1) * n - at] = residual
+            estimated[m * n - at:(m + 1) * n - at] = estimate
 
-        current = aligned[m * n:(m + 1) * n]
-        if float(current @ current) < floor:
-            continue
-        energy_in += float(near @ near)
-        energy_out += float(residual @ residual)
-        if float(residual @ residual) <= float(near @ near):
-            gains.append(
-                float(np.sqrt(np.mean(estimate * estimate) / np.mean(current * current)))
-            )
+            current = far[m * n - lo:(m + 1) * n - lo]
+            if float(current @ current) < floor:
+                continue
+            measured.energy_in += float(near @ near)
+            measured.energy_out += float(residual @ residual)
+            if float(residual @ residual) <= float(near @ near):
+                measured.gains.append(
+                    float(np.sqrt(np.mean(estimate * estimate) / np.mean(current * current)))
+                )
 
-        if not power.any():
-            # Started from zero, the normalisation is still tiny when the
-            # first active blocks come, which are often a far side barely
-            # above the floor: the step is divided by that, and the filter
-            # grows to several times its settled size and takes a minute to
-            # come back, louder than the mic all the while (#38). So it
-            # starts as if every partition held this block.
-            power = PARTITIONS * np.abs(history[0]) ** 2
-        power = 0.9 * power + 0.1 * np.sum(np.abs(history) ** 2, axis=0)
-        padded = np.concatenate([np.zeros(n, dtype="float32"), residual])
-        error = np.fft.rfft(padded)
-        gradient = np.conj(history) * error * (STEP / (power + 1e-6))
-        # Keep the filter causal and no longer than its partition: the update is
-        # computed in the frequency domain, where nothing stops it from growing
-        # a tail that wraps around and models the future.
-        taps = np.fft.irfft(gradient, axis=1)
-        taps[:, n:] = 0.0
-        weights += np.fft.rfft(taps, axis=1)
+            if not power.any():
+                # Started from zero, the normalisation is still tiny when the
+                # first active blocks come, which are often a far side barely
+                # above the floor: the step is divided by that, and the filter
+                # grows to several times its settled size and takes a minute to
+                # come back, louder than the mic all the while (#38). So it
+                # starts as if every partition held this block.
+                power = PARTITIONS * np.abs(history[0]) ** 2
+            power = 0.9 * power + 0.1 * np.sum(np.abs(history) ** 2, axis=0)
+            padded = np.concatenate([np.zeros(n, dtype="float32"), residual])
+            error = np.fft.rfft(padded)
+            gradient = np.conj(history) * error * (STEP / (power + 1e-6))
+            # Keep the filter causal and no longer than its partition: the update is
+            # computed in the frequency domain, where nothing stops it from growing
+            # a tail that wraps around and models the future.
+            taps = np.fft.irfft(gradient, axis=1)
+            taps[:, n:] = 0.0
+            weights += np.fft.rfft(taps, axis=1)
+        yield out, estimated, far[at - lo:]
 
-    erle = 0.0
-    if energy_in > 0 and energy_out > 0:
-        erle = 10.0 * float(np.log10(energy_in / energy_out))
 
-    muted_s = 0.0
-    if suppress:
-        path_gain = float(np.median(gains)) if gains else 0.0
-        out = suppress_residual(out, estimated, far=aligned, path_gain=path_gain)
-        # The relative gate only applies when the filter actually found echo.
-        # On headphones the far track is still "active", and gating on its
-        # level alone would punch holes in your own voice.
-        if erle >= ERLE_WORTHWHILE_DB:
-            out, muted_s = gate_far_dominant(out, aligned, rate)
+def _cleaned(stretches: Iterable, path_gain: float, gate: _Gate | None):
+    """The residual in `_filtered`'s `stretches` suppressed and, with
+    `gate`, gated, in stretches."""
+    suppressor = _Suppressor(path_gain)
 
-    return out, erle, muted_s
+    def gated(out, far):
+        return out if gate is None else gate.feed(out, far)
+
+    for residual, estimate, far in stretches:
+        yield gated(*suppressor.feed(residual, estimate, far))
+    yield gated(*suppressor.finish())
+    if gate is not None:
+        yield gate.finish()
 
 
 def align(ref, delay: int, length: int):
@@ -373,28 +495,34 @@ def align(ref, delay: int, length: int):
     return align_track(ref, [(0, delay)], length)
 
 
-def align_ahead(ref, delay: int | Track, rate: int, length: int):
-    """As `align_track`, `ALIGN_MARGIN_S` ahead of `delay`."""
+def _ahead(delay: int | Track, rate: int) -> list[tuple[int, int]]:
+    """`delay` as a `Track`, `ALIGN_MARGIN_S` ahead of the lag measured."""
     track = (list(delay) or [(0, 0)]) if isinstance(delay, Sequence) else [(0, int(delay))]
     margin = int(ALIGN_MARGIN_S * rate)
-    return align_track(ref, [(start, lag - margin) for start, lag in track], length)
+    return [(start, lag - margin) for start, lag in track]
 
 
 def align_track(ref, track: Track, length: int):
     """As `align`, sliding each stretch of the reference by its own lag."""
+    return _align_span(ref, track, 0, length)
+
+
+def _align_span(ref, track: Track, lo: int, hi: int):
+    """Samples `lo` to `hi` of `align_track(ref, track, length)`, for any
+    `length` from `hi` on."""
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    out = np.zeros(length, dtype="float32")
-    ends = [start for start, _ in track[1:]] + [length]
+    out = np.zeros(hi - lo, dtype="float32")
+    ends = [start for start, _ in track[1:]] + [hi]
     for (start, lag), end in zip(track, ends, strict=True):
-        lo, hi = max(start, lag), min(end, len(ref) + lag)
-        if lo < hi:
-            out[lo:hi] = ref[lo - lag:hi - lag]
+        first, last = max(start, lag, lo), min(end, len(ref) + lag, hi)
+        if first < last:
+            out[first - lo:last - lo] = ref[first - lag:last - lag]
     return out
 
 
-def suppress_residual(residual, estimate, far=None, path_gain: float = 0.0):
-    """Turn down what is left of the echo, band by band.
+class _Suppressor:
+    """Turn down what is left of the echo, band by band, a stretch at a time.
 
     The adaptive filter can only remove the part of the echo that is a linear
     function of what was played; a laptop speaker is not linear, and what
@@ -412,104 +540,171 @@ def suppress_residual(residual, estimate, far=None, path_gain: float = 0.0):
     frames sum back to unity and a gain that changes between them does not
     click. Where you are the one talking the estimate is small next to what is
     actually there, the gain stays near one, and your voice comes through.
+
+    A sample comes out once no later frame overlaps it, half a frame
+    behind what went in; `finish` gives the rest.
     """
-    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    frame = SUPPRESS_FRAME
-    hop = frame // 2
-    window = np.sqrt(np.hanning(frame + 1)[:frame])
-    padded = ((max(0, len(residual) - frame)) // hop + 1) * hop + frame
-    # Whole-file arrays stay float32, as the audio is: five float64 copies
-    # of a 98-minute meeting came to 3.75 GB (#56). Each frame's FFT still
-    # works in float64.
-    left = np.zeros(padded, dtype="float32")
-    left[:len(residual)] = residual
-    echo = np.zeros(padded, dtype="float32")
-    echo[:len(estimate)] = estimate
-    reference = None
-    if far is not None and path_gain > 0.0:
-        reference = np.zeros(padded, dtype="float32")
-        reference[:len(far)] = far
+    def __init__(self, path_gain: float) -> None:
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    out = np.zeros(padded, dtype="float32")
-    norm = np.zeros(padded, dtype="float32")
-    previous = None
-    for i in range(0, padded - frame + 1, hop):
-        spectrum = np.fft.rfft(left[i:i + frame] * window)
-        echo_spectrum = np.fft.rfft(echo[i:i + frame] * window)
-        proxy = np.abs(echo_spectrum)
-        if reference is not None:
-            far_spectrum = np.fft.rfft(reference[i:i + frame] * window)
-            far_level = float(np.sqrt(np.mean(np.abs(far_spectrum) ** 2)))
-            proxy = np.maximum(
-                proxy, path_gain * FAR_ECHO_WEIGHT * far_level
+        self.frame = SUPPRESS_FRAME
+        self.hop = SUPPRESS_FRAME // 2
+        self.window = np.sqrt(np.hanning(self.frame + 1)[:self.frame])
+        self.path_gain = path_gain
+        # What came in from the next frame's start on: the residual, the
+        # filter's estimate of the echo in it, and the aligned playback.
+        self.left = self.echo = self.far = np.zeros(0, dtype="float32")
+        # The overlap-add under the next frame, and the sum of its windows.
+        self.out = np.zeros(self.frame, dtype="float32")
+        self.norm = np.zeros(self.frame, dtype="float32")
+        self.previous = None
+        self.seen = 0
+        self.given = 0
+
+    def feed(self, residual, estimate, far):
+        """The samples now final, and the playback aligned to them."""
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        self.left = np.concatenate([self.left, residual])
+        self.echo = np.concatenate([self.echo, estimate])
+        self.far = np.concatenate([self.far, far])
+        self.seen += len(residual)
+        return self._frames()
+
+    def finish(self):
+        """`feed` for the rest, the input padded with silence past its end
+        until the last frame ends on a whole hop."""
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        before = self.given
+        padded = (max(0, self.seen - self.frame) // self.hop + 1) * self.hop + self.frame
+        silence = np.zeros(padded - self.given - len(self.left), dtype="float32")
+        self.left = np.concatenate([self.left, silence])
+        self.echo = np.concatenate([self.echo, silence])
+        self.far = np.concatenate([self.far, silence])
+        out, far = self._frames()
+        last = self.out[:self.hop] / np.maximum(self.norm[:self.hop], 1e-9)
+        keep = self.seen - before
+        return np.concatenate([out, last])[:keep], np.concatenate([far, self.far])[:keep]
+
+    def _frames(self):
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        frame, hop, window = self.frame, self.hop, self.window
+        count = max(0, (len(self.left) - frame) // hop + 1)
+        done = np.empty(count * hop, dtype="float32")
+        for i in range(0, count * hop, hop):
+            spectrum = np.fft.rfft(self.left[i:i + frame] * window)
+            echo_spectrum = np.fft.rfft(self.echo[i:i + frame] * window)
+            proxy = np.abs(echo_spectrum)
+            if self.path_gain > 0.0:
+                far_spectrum = np.fft.rfft(self.far[i:i + frame] * window)
+                far_level = float(np.sqrt(np.mean(np.abs(far_spectrum) ** 2)))
+                proxy = np.maximum(
+                    proxy, self.path_gain * FAR_ECHO_WEIGHT * far_level
+                )
+            gain = np.clip(
+                1.0 - SUPPRESS_OVER * proxy / (np.abs(spectrum) + 1e-9),
+                SUPPRESS_FLOOR, 1.0,
             )
-        gain = np.clip(
-            1.0 - SUPPRESS_OVER * proxy / (np.abs(spectrum) + 1e-9),
-            SUPPRESS_FLOOR, 1.0,
-        )
-        if previous is not None:
-            gain = 0.5 * gain + 0.5 * previous
-        previous = gain
-        out[i:i + frame] += np.fft.irfft(spectrum * gain) * window
-        norm[i:i + frame] += window * window
-    out /= np.maximum(norm, 1e-9)
-    return out[:len(residual)].astype("float32")
+            if self.previous is not None:
+                gain = 0.5 * gain + 0.5 * self.previous
+            self.previous = gain
+            self.out += np.fft.irfft(spectrum * gain) * window
+            self.norm += window * window
+            done[i:i + hop] = self.out[:hop] / np.maximum(self.norm[:hop], 1e-9)
+            self.out[:hop] = self.out[hop:]
+            self.out[hop:] = 0.0
+            self.norm[:hop] = self.norm[hop:]
+            self.norm[hop:] = 0.0
+        used = count * hop
+        far = self.far[:used]
+        self.left, self.echo, self.far = self.left[used:], self.echo[used:], self.far[used:]
+        self.given += used
+        return done, far
 
 
-def _gate_mute_mask(residual, far, rate: int):
-    """Per-frame bool: silence this frame? Uses the same 50 ms grid as the gate."""
-    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+class _Gate:
+    """`gate_far_dominant` a stretch at a time, on the same 50 ms frames. A
+    frame is held until the next is decided: a mute that starts there fades
+    out the end of this one."""
 
-    frame = max(1, int(GATE_FRAME_S * rate))
-    hangover = max(1, int(GATE_HANGOVER_S / GATE_FRAME_S))
-    n = len(residual)
-    frames = (n + frame - 1) // frame
-    mute = np.zeros(frames, dtype=bool)
-    remaining = 0
-    for i in range(frames):
-        start = i * frame
-        stop = min(n, start + frame)
-        near = residual[start:stop]
-        ref = far[start:stop] if start < len(far) else far[-1:]
-        far_rms = float(np.sqrt(np.mean(ref * ref))) if len(ref) else 0.0
+    def __init__(self, rate: int) -> None:
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        self.rate = rate
+        self.frame = max(1, int(GATE_FRAME_S * rate))
+        self.fade = max(1, int(GATE_FADE_S * rate))
+        self.hangover = max(1, int(GATE_HANGOVER_S / GATE_FRAME_S))
+        self.remaining = 0
+        self.muted = 0
+        # What came in past the last whole frame, and the playback beside it.
+        self.near = self.far = np.zeros(0, dtype="float32")
+        self.held = None
+        self.held_muted = False
+
+    @property
+    def muted_s(self) -> float:
+        return self.muted * self.frame / self.rate if self.rate else 0.0
+
+    def feed(self, residual, far):
+        """The frames this lets go of, as one array."""
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        self.near = np.concatenate([self.near, residual])
+        self.far = np.concatenate([self.far, far])
+        whole = len(self.near) // self.frame * self.frame
+        done = [
+            self._decide(self.near[i:i + self.frame], self.far[i:i + self.frame])
+            for i in range(0, whole, self.frame)
+        ]
+        self.near, self.far = self.near[whole:], self.far[whole:]
+        return np.concatenate([d for d in done if d is not None] or [self.near[:0]])
+
+    def finish(self):
+        """The last frames, the part one past the last whole frame among them."""
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        done = [self._decide(self.near, self.far)] if len(self.near) else []
+        done.append(self.held)
+        self.held = None
+        return np.concatenate([d for d in done if d is not None] or [self.near[:0]])
+
+    def _decide(self, near, far):
+        """Mute or keep `near`, and let go of the frame before it."""
+        import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
+
+        far_rms = float(np.sqrt(np.mean(far * far))) if len(far) else 0.0
         near_rms = float(np.sqrt(np.mean(near * near))) if len(near) else 0.0
         far_active = far_rms > ACTIVITY_FLOOR
+        mute = False
         if (not far_active) or (near_rms >= GATE_RATIO * far_rms):
             # Only speech that clearly dominated them holds the gate open.
             # A borderline keep is residual and must not hang over into ASR.
             if (not far_active) or (near_rms >= GATE_HANGOVER_RATIO * far_rms):
-                remaining = hangover
-        elif remaining > 0:
-            remaining -= 1
+                self.remaining = self.hangover
+        elif self.remaining > 0:
+            self.remaining -= 1
         else:
-            mute[i] = True
-    return mute
+            mute = True
 
-
-def _fade_mute_edges(out, mute, rate: int) -> None:
-    """Soften mute/unmute boundaries so a gate that chatters does not click."""
-    import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
-
-    frame = max(1, int(GATE_FRAME_S * rate))
-    fade = max(1, int(GATE_FADE_S * rate))
-    n = len(out)
-    previous = False
-    for i in range(len(mute)):
-        if mute[i] == previous:
-            continue
-        previous = bool(mute[i])
-        at = i * frame
-        if mute[i]:
-            start = max(0, at - fade)
-            if at > start:
+        before = self.held
+        kept = np.zeros_like(near) if mute else near.copy()
+        if mute:
+            self.muted += 1
+            if before is not None and not self.held_muted:
+                # Soften the edges so a gate that chatters does not click.
+                at = len(before)
+                start = max(0, at - self.fade)
                 ramp = np.cos(np.linspace(0.0, np.pi / 2, at - start, endpoint=False)) ** 2
-                out[start:at] *= ramp
-        else:
-            stop = min(n, at + fade)
-            if stop > at:
-                ramp = np.sin(np.linspace(0.0, np.pi / 2, stop - at, endpoint=False)) ** 2
-                out[at:stop] *= ramp
+                before[start:at] *= ramp
+        elif self.held_muted:
+            stop = min(len(kept), self.fade)
+            ramp = np.sin(np.linspace(0.0, np.pi / 2, stop, endpoint=False)) ** 2
+            kept[:stop] *= ramp
+        self.held, self.held_muted = kept, mute
+        return before
 
 
 def gate_far_dominant(residual, far, rate: int):
@@ -525,22 +720,16 @@ def gate_far_dominant(residual, far, rate: int):
     A hangover keeps the last syllable of your own speech through a brief dip
     in the ratio, and the mute edges fade so the gate does not click. Length
     is preserved: every offset in the transcript is measured against the mic.
-    Returns ``(gated, muted seconds)``.
+    `far` is the playback aligned to `residual`; a shorter one counts as
+    silence past its end, as `align` pads it. Returns ``(gated, muted
+    seconds)``.
     """
     import numpy as np  # noqa: PLC0415  # optional extra (clean-echo only)
 
-    frame = max(1, int(GATE_FRAME_S * rate))
-    out = np.array(residual, dtype="float32", copy=True)
-    mute = _gate_mute_mask(out, far, rate)
-    if not mute.any():
-        return out, 0.0
-
-    n = len(out)
-    for i in np.flatnonzero(mute):
-        out[i * frame:min(n, (i + 1) * frame)] = 0.0
-    _fade_mute_edges(out, mute, rate)
-    muted = int(mute.sum()) * frame
-    return out, muted / rate if rate else 0.0
+    gate = _Gate(rate)
+    residual = np.asarray(residual, dtype="float32")
+    opened = gate.feed(residual, align(far, 0, len(residual)))
+    return np.concatenate([opened, gate.finish()]), gate.muted_s
 
 
 def cancel_file(
@@ -554,17 +743,16 @@ def cancel_file(
     Writes beside the original rather than over it. A recording is the one thing
     here that cannot be regenerated, and this is a lossy, best-effort filter.
     """
-    mic, rate = _read(mic_path)
-    ref, ref_rate = _read(ref_path)
-    if ref_rate != rate:
-        msg = "tracks were recorded at different sample rates"
-        raise ValueError(msg)
-    track = delay_track(mic, ref, rate) or [(0, estimate_delay(mic, ref, rate))]
-    cleaned, erle, muted_s = cancel(mic, ref, rate, track, suppress=suppress)
-    result = Cancellation(
-        typical_lag(track, len(mic)) / rate, erle,
-        len(mic) / rate if rate else 0.0, muted_s,
-    )
-    if result.worthwhile:
-        _write(out_path or clean_path(mic_path), cleaned, rate)
-    return result
+    with _open(mic_path) as mic, _open(ref_path) as ref:
+        rate = mic.rate
+        if ref.rate != rate:
+            msg = "tracks were recorded at different sample rates"
+            raise ValueError(msg)
+        track = delay_track(mic, ref, rate) or [(0, estimate_delay(mic, ref, rate))]
+        measured, gate, chunks = _two_passes(mic, ref, rate, track, suppress)
+        lag_s = typical_lag(track, len(mic)) / rate
+        seconds = len(mic) / rate if rate else 0.0
+        if not Cancellation(lag_s, measured.erle, seconds).worthwhile:
+            return Cancellation(lag_s, measured.erle, seconds)
+        _write(out_path or clean_path(mic_path), chunks, rate)
+    return Cancellation(lag_s, measured.erle, seconds, gate.muted_s if gate else 0.0)
