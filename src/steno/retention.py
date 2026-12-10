@@ -29,7 +29,8 @@ KEEP_DAYS_ENV = "STENO_KEEP_AUDIO_DAYS"
 # A file on its way to its name: ours while a writer works, rclone's while
 # sync pulls. Never synced.
 SCRATCH_SUFFIXES = (".tmp", ".partial")
-# A writer at work keeps its scratch file newer than this.
+# A writer at work keeps its scratch file newer than this, by its mtime or,
+# for a pull rclone stamped with the server's time, its ctime.
 SCRATCH_STALE_S = 86400
 
 
@@ -109,11 +110,17 @@ def drop_scratch(session_dirs: Iterable[Path]) -> list[Path]:
     cutoff = time.time() - SCRATCH_STALE_S
     dropped = []
     for session_dir in session_dirs:
-        for path in session_dir.iterdir():
+        try:
+            # A meeting sync or a delete moved away meanwhile is skipped.
+            paths = list(session_dir.iterdir())
+        except OSError:
+            continue
+        for path in paths:
             if not path.name.endswith(SCRATCH_SUFFIXES):
                 continue
             try:
-                if path.is_file() and path.stat().st_mtime < cutoff:
+                st = path.stat()
+                if path.is_file() and max(st.st_mtime, st.st_ctime) < cutoff:
                     path.unlink()
                     dropped.append(path)
             except OSError:

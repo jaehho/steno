@@ -107,42 +107,54 @@ class TestPruning(unittest.TestCase):
 
 class TestDropScratch(unittest.TestCase):
     """What a killed writer left goes; what a live one writes, and the
-    meeting itself, stay (#60)."""
+    meeting itself, stay (#60). A file's ctime cannot be set back, so the
+    sweep runs with the clock moved on instead."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
         self.session = make_session(self.root, "2026-01-01_1000")
+        self.later = time.time() + retention.SCRATCH_STALE_S + 60
 
-    def scratch(self, name, age_s):
+    def write(self, name, mtime=None):
         path = self.session / name
         path.write_bytes(b"\0" * 64)
-        then = time.time() - age_s
-        os.utime(path, (then, then))
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
         return path
 
+    def sweep_later(self):
+        with mock.patch.object(retention.time, "time", return_value=self.later):
+            return retention.drop_scratch([self.session])
+
     def test_only_stale_scratch_goes(self):
-        stale = retention.SCRATCH_STALE_S + 60
-        left = self.scratch("you.clean.wav.tmp", stale)
-        pulled = self.scratch("them.wav.partial", stale)
-        live = self.scratch("you.clean.wav.tmp.x.tmp", 60)
-        old_audio = self.session / "you.wav"
-        os.utime(old_audio, (time.time() - stale, time.time() - stale))
+        left = self.write("you.clean.wav.tmp")
+        pulled = self.write("them.wav.sync.tmp.1a2b3c4d.partial")
+        live = self.write("summary.md.tmp", mtime=self.later - 60)
         with mock.patch.dict(os.environ, {retention.KEEP_DAYS_ENV: "0"}):
-            dropped = retention.drop_scratch([self.session])
+            dropped = self.sweep_later()
         self.assertEqual(sorted(dropped), sorted([left, pulled]))
         self.assertFalse(left.exists() or pulled.exists())
-        self.assertTrue(live.exists() and old_audio.exists())
-        self.assertTrue((self.session / "transcript.jsonl").exists())
+        self.assertTrue(live.exists())
+        for name in ("you.wav", "them.wav", "transcript.jsonl", "summary.md"):
+            self.assertTrue((self.session / name).exists(), name)
+
+    def test_a_pull_stamped_with_the_servers_time_stays(self):
+        # rclone gives a pulled file the server's mtime; its ctime is now.
+        month_ago = time.time() - 30 * 86400
+        pulled = self.write("them.wav.sync.tmp.1a2b3c4d.partial", month_ago)
+        self.assertEqual(retention.drop_scratch([self.session]), [])
+        self.assertTrue(pulled.exists())
 
     def test_a_folder_with_a_scratch_name_stays(self):
-        folder = self.session / "odd.tmp"
-        folder.mkdir()
-        then = time.time() - retention.SCRATCH_STALE_S - 60
-        os.utime(folder, (then, then))
-        self.assertEqual(retention.drop_scratch([self.session]), [])
-        self.assertTrue(folder.is_dir())
+        (self.session / "odd.tmp").mkdir()
+        self.assertEqual(self.sweep_later(), [])
+        self.assertTrue((self.session / "odd.tmp").is_dir())
+
+    def test_a_meeting_moved_away_meanwhile_is_skipped(self):
+        gone = self.root / "2026-01-02_1000"
+        self.assertEqual(retention.drop_scratch([gone, self.session]), [])
 
 
 class TestTrash(unittest.TestCase):
