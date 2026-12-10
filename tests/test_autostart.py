@@ -36,6 +36,8 @@ class AutostartCase(unittest.TestCase):
         })
         env.start()
         self.addCleanup(env.stop)
+        # As from ssh or a systemd unit, unless a test names the desktop.
+        os.environ.pop("XDG_CURRENT_DESKTOP", None)
         self.system = self.config / "etc-autostart" / autostart.FILENAME
         patched = mock.patch.object(autostart, "SYSTEM_ENTRY", self.system)
         patched.start()
@@ -74,6 +76,28 @@ class TestAutostart(AutostartCase):
         conf.write_text('hl.exec_cmd("/usr/bin/steno gui --background")  -- listener\n')
         self.assertEqual(autostart.started_by_compositor(), conf)
         self.assertTrue(autostart.is_enabled())
+
+    def test_another_desktops_line_does_not_count(self):
+        """#58: a Hyprland line left behind starts nothing in GNOME, so
+        Start at login reads off and `on` writes the entry."""
+        conf = self.config / "hypr" / "hyprland.lua"
+        conf.parent.mkdir(parents=True)
+        conf.write_text('hl.exec_cmd("/usr/bin/steno gui --background")\n')
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.assertIsNone(autostart.started_by_compositor())
+            self.assertFalse(autostart.is_enabled())
+            self.assertIsNone(autostart.turn_on())
+            self.assertTrue(autostart.user_entry().is_file())
+            self.assertTrue(autostart.is_enabled())
+
+    def test_the_running_desktops_line_counts(self):
+        conf = self.config / "sway" / "config"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("exec steno gui --background\n")
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland:sway"}):
+            self.assertEqual(autostart.started_by_compositor(), conf)
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}):
+            self.assertIsNone(autostart.started_by_compositor())
 
     def test_commented_out_compositor_line_does_not(self):
         conf = self.config / "hypr" / "hyprland.conf"
