@@ -16,6 +16,7 @@ import os
 import shutil
 import time
 import urllib.parse
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,11 @@ BYTES_PER_KB = 1024
 
 AUDIO_FILES = ("you.wav", "them.wav", "you.clean.wav", "them.clean.wav")
 KEEP_DAYS_ENV = "STENO_KEEP_AUDIO_DAYS"
+# A file on its way to its name: ours while a writer works, rclone's while
+# sync pulls. Never synced.
+SCRATCH_SUFFIXES = (".tmp", ".partial")
+# A writer at work keeps its scratch file newer than this.
+SCRATCH_STALE_S = 86400
 
 
 def keep_days() -> int:
@@ -88,6 +94,31 @@ def prune_audio(root: Path | None = None, days: int | None = None) -> list[Path]
         _mark_pruned(session_dir, freed)
         pruned.append(session_dir)
     return pruned
+
+
+def drop_scratch(session_dirs: Iterable[Path]) -> list[Path]:
+    """Delete the scratch files that a writer killed outright left in these
+    meetings' folders.
+
+    Every writer here writes under a scratch name, renames the file into place
+    once it is whole, and removes it on an error. A SIGKILL or a power cut
+    leaves it, where nothing reads, syncs or prunes it: about 2 MB a minute of
+    meeting for clean-echo's (#60). Not a recording, so this runs whatever the
+    retention window.
+    """
+    cutoff = time.time() - SCRATCH_STALE_S
+    dropped = []
+    for session_dir in session_dirs:
+        for path in session_dir.iterdir():
+            if not path.name.endswith(SCRATCH_SUFFIXES):
+                continue
+            try:
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    dropped.append(path)
+            except OSError:
+                continue
+    return dropped
 
 
 def _mark_pruned(session_dir: Path, freed: int) -> None:

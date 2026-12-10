@@ -105,6 +105,46 @@ class TestPruning(unittest.TestCase):
         self.assertEqual(retention.total_audio_bytes(self.root), 6144)
 
 
+class TestDropScratch(unittest.TestCase):
+    """What a killed writer left goes; what a live one writes, and the
+    meeting itself, stay (#60)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.session = make_session(self.root, "2026-01-01_1000")
+
+    def scratch(self, name, age_s):
+        path = self.session / name
+        path.write_bytes(b"\0" * 64)
+        then = time.time() - age_s
+        os.utime(path, (then, then))
+        return path
+
+    def test_only_stale_scratch_goes(self):
+        stale = retention.SCRATCH_STALE_S + 60
+        left = self.scratch("you.clean.wav.tmp", stale)
+        pulled = self.scratch("them.wav.partial", stale)
+        live = self.scratch("you.clean.wav.tmp.x.tmp", 60)
+        old_audio = self.session / "you.wav"
+        os.utime(old_audio, (time.time() - stale, time.time() - stale))
+        with mock.patch.dict(os.environ, {retention.KEEP_DAYS_ENV: "0"}):
+            dropped = retention.drop_scratch([self.session])
+        self.assertEqual(sorted(dropped), sorted([left, pulled]))
+        self.assertFalse(left.exists() or pulled.exists())
+        self.assertTrue(live.exists() and old_audio.exists())
+        self.assertTrue((self.session / "transcript.jsonl").exists())
+
+    def test_a_folder_with_a_scratch_name_stays(self):
+        folder = self.session / "odd.tmp"
+        folder.mkdir()
+        then = time.time() - retention.SCRATCH_STALE_S - 60
+        os.utime(folder, (then, then))
+        self.assertEqual(retention.drop_scratch([self.session]), [])
+        self.assertTrue(folder.is_dir())
+
+
 class TestTrash(unittest.TestCase):
     """Deleting a meeting deletes a conversation that cannot be had again."""
 
