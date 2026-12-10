@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 from .kept import MARKER as KEPT_MARKER
 from .kept import has_marker, waits
-from .retention import AUDIO_FILES, delete_session
+from .retention import AUDIO_FILES, SCRATCH_SUFFIXES, delete_session
 from .state import read_state
 from .summarize import iter_sessions, sessions_root
 
@@ -57,10 +57,9 @@ HASHES_FILENAME = "sync-hashes.json"
 LOCK_FILENAME = "sync.lock"
 STATE_VERSION = 2
 
-# Never synced: ours while pulling, rclone's, the copy kept aside when both
-# sides changed a file (the server's version took the name), and the marker
-# of a meeting kept on this laptop (`steno.kept`).
-SCRATCH_SUFFIXES = (".tmp", ".partial")
+# Never synced, besides scratch files (SCRATCH_SUFFIXES): the copy kept aside
+# when both sides changed a file (the server's version took the name), and the
+# marker of a meeting kept on this laptop (`steno.kept`).
 CONFLICT_MARK = ".conflict-"
 
 # A round that would trash more meetings than this share of the known ones is

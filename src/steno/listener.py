@@ -67,7 +67,7 @@ from .notices import (
     room_kept_notice,
     summary_notice,
 )
-from .retention import prune_audio
+from .retention import drop_scratch, prune_audio
 from .session import Engine, Recording, paused_until, session_name
 from .state import clear_state, read_state, write_state
 from .sync import failing_news, load_last, session_dirs
@@ -98,11 +98,14 @@ TRACE_EVERY_S = 1.0
 
 def prepare_sessions(root: Path | None) -> None:
     """The housekeeping a listener does before it listens: old folders
-    moved into place, audio past its retention window pruned, and each
-    meeting's backup marker made to match its meta.json."""
+    moved into place, audio past its retention window pruned, scratch files
+    left by a killed writer deleted, and each meeting's backup marker made to
+    match its meta.json."""
     for _old, _new in migrate_legacy():
         pass
     prune_audio()
+    for path in drop_scratch(session_dirs(root)):
+        log.info("deleted %s, left by a writer that was killed", path)
     mark_all(session_dirs(root))
 
 
