@@ -32,8 +32,14 @@ READS_AUTOSTART = {
     "Pantheon", "Unity", "Deepin", "COSMIC",
 }
 
-# Compositor configs that start the listener themselves (`make hypr` writes one).
-COMPOSITOR_CONFIGS = ("hypr/hyprland.lua", "hypr/hyprland.conf", "sway/config", "niri/config.kdl")
+# Compositor configs that start the listener themselves (`make hypr` writes one),
+# each with the name XDG_CURRENT_DESKTOP gives the desktop that reads it.
+COMPOSITOR_CONFIGS = (
+    ("hypr/hyprland.lua", "Hyprland"),
+    ("hypr/hyprland.conf", "Hyprland"),
+    ("sway/config", "sway"),
+    ("niri/config.kdl", "niri"),
+)
 MARK = "steno gui --background"
 SHADOW_MARK = "steno listen --shadow"
 
@@ -48,8 +54,18 @@ def started_by_compositor(mark: str = MARK) -> Path | None:
 
     Read-only: that line is the user's own, so the toggle reports it and leaves
     removing it to them.
+
+    Only the running desktop's config counts: a line in Hyprland's starts
+    nothing in a GNOME session (#58). Where XDG_CURRENT_DESKTOP is unset
+    (ssh, a systemd unit, an old tmux server) every config counts, so a line
+    Hyprland runs under uwsm does not get an entry beside it that would start
+    a second listener.
     """
-    for rel in COMPOSITOR_CONFIGS:
+    running = os.environ.get("XDG_CURRENT_DESKTOP")
+    desktops = running.split(":") if running else None
+    for rel, desktop in COMPOSITOR_CONFIGS:
+        if desktops is not None and desktop not in desktops:
+            continue
         path = _config_home() / rel
         try:
             text = path.read_text()
