@@ -244,24 +244,31 @@ class App(Adw.Application):
         want = value.get_boolean()
         compositor = autostart.started_by_compositor()
         message = ""
-        if not want and compositor is not None:
-            message = f"Started from {compositor.name}; remove that line to stop it"
-            want = True
-        else:
-            try:
-                if want:
-                    autostart.turn_on()
-                else:
-                    autostart.disable()
-            except OSError as exc:
-                message = f"Couldn't change the autostart entry: {exc.strerror}"
-                want = autostart.is_enabled()
+        try:
+            # Off takes the entry away even where a line starts the
+            # listener: other desktops run the entry (#61).
+            if want:
+                autostart.turn_on()
             else:
-                if want and compositor is None and not autostart.session_reads_autostart():
-                    message = (
-                        "This session may not run autostart entries; "
-                        f"start `{autostart.listener_command()}` from its config"
-                    )
+                autostart.disable()
+        except OSError as exc:
+            message = f"Couldn't change the autostart entry: {exc.strerror}"
+            want = autostart.is_enabled()
+        else:
+            elsewhere = [
+                desktop for desktop, line in autostart.compositor_lines().items()
+                if line != compositor
+            ]
+            if not want and compositor is not None:
+                message = f"Started from {compositor.name}; remove that line to stop it"
+                want = True
+            elif not want and elsewhere:
+                message = f"Still started in {', '.join(elsewhere)} from its config"
+            elif want and compositor is None and not autostart.session_reads_autostart():
+                message = (
+                    "This session may not run autostart entries; "
+                    f"start `{autostart.listener_command()}` from its config"
+                )
         action.set_state(GLib.Variant("b", want))
         if message and self._window is not None:
             self._window._toast(message)

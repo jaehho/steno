@@ -315,6 +315,12 @@ def cmd_autostart(args: argparse.Namespace) -> None:
             if compositor is not None:
                 print(f"still started by {compositor}; remove that line to "
                       "stop it")
+            # A desktop variable naming another desktop skips the line
+            # that still starts the listener in its own (#61).
+            for desktop, line in autostart.compositor_lines().items():
+                if line != compositor:
+                    print(f"still started in {desktop} by {line}; remove "
+                          "that line to stop it there")
         if shadow_line is not None:
             print(f"the shadow listener is still started by {shadow_line}; "
                   "remove that line to stop it")

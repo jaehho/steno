@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest import mock
 
 from steno import autostart, livesrc
 from steno.cli import main
+from tests.test_sidebar_menu import ROOT, SCRUBBED, broadway_runtime, start_broadway
 
 # Where `steno autostart` says it runs from: the installed checkout on
 # main, or a worktree handed over for a try.
@@ -189,23 +191,65 @@ class TestShadowAtLogin(AutostartCase):
         self.assertTrue(autostart.user_entry().is_file())
         self.assertTrue(autostart.shadow_entry().is_file())
 
-    def test_on_writes_no_entry_beside_a_compositor_line(self):
+    def test_on_beside_a_compositor_line_skips_its_desktop(self):
+        """#61: the entry and the line both stay, and each desktop
+        starts one listener."""
         self.hypr('hl.exec_cmd("steno gui --background")\n'
                   'hl.exec_cmd("steno listen --shadow")')
         said = self.steno("autostart", "on", "--shadow")
         self.assertEqual(
             said, "start at login: on\nshadow listener at login: on\n"
         )
-        self.assertFalse(autostart.user_entry().exists())
-        self.assertFalse(autostart.shadow_entry().exists())
+        for entry in (autostart.user_entry(), autostart.shadow_entry()):
+            self.assertIn("NotShowIn=Hyprland;\n", entry.read_text())
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.assertIsNone(autostart.started_by_compositor())
+            self.assertTrue(autostart.is_enabled())
+            self.assertTrue(autostart.is_shadow_enabled())
 
-    def test_on_beside_a_compositor_line_takes_away_an_earlier_entry(self):
-        self.steno("autostart", "on", "--shadow")
-        self.hypr('hl.exec_cmd("steno gui --background")\n'
-                  'hl.exec_cmd("steno listen --shadow")')
-        self.steno("autostart", "on", "--shadow")
+    def test_on_beside_a_compositor_line_keeps_an_earlier_entry(self):
+        """#61: turned on in GNOME, then in Hyprland, the entry GNOME
+        runs stays."""
+        self.hypr('hl.exec_cmd("steno gui --background")')
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            autostart.turn_on()
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}):
+            self.assertEqual(autostart.turn_on(), self.config / "hypr" / "hyprland.lua")
+        self.assertIn("NotShowIn=Hyprland;", autostart.user_entry().read_text())
+
+    def test_a_desktop_variable_naming_another_desktop_starts_no_second(self):
+        """#61: in Hyprland with XDG_CURRENT_DESKTOP=GNOME (set for
+        portals, or an old tmux server's), the line is not counted, and
+        the entry written skips Hyprland, which the line starts."""
+        self.hypr('hl.exec_cmd("steno gui --background")')
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.assertIsNone(autostart.turn_on())
+        self.assertIn("NotShowIn=Hyprland;", autostart.user_entry().read_text())
+
+    def test_off_names_a_line_the_desktop_variable_skips(self):
+        """#61: off in Hyprland with XDG_CURRENT_DESKTOP=GNOME says
+        Hyprland's line still starts the listener there."""
+        conf = self.hypr('hl.exec_cmd("steno gui --background")')
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.steno("autostart", "on")
+            said = self.steno("autostart", "off")
         self.assertFalse(autostart.user_entry().exists())
-        self.assertFalse(autostart.shadow_entry().exists())
+        self.assertEqual(said, (
+            f"still started in Hyprland by {conf}; remove that line to stop "
+            "it there\nstart at login: off\n"
+        ))
+
+    def test_an_entry_that_skips_this_desktop_is_not_on_here(self):
+        """The line it skipped Hyprland for has gone: nothing starts the
+        listener there, until the switch writes the entry again."""
+        conf = self.hypr('hl.exec_cmd("steno gui --background")')
+        autostart.turn_on()
+        conf.write_text("")
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}):
+            self.assertFalse(autostart.is_enabled())
+            autostart.turn_on()
+            self.assertNotIn("NotShowIn", autostart.user_entry().read_text())
+            self.assertTrue(autostart.is_enabled())
 
     def test_off_with_shadow_keeps_the_listener(self):
         self.steno("autostart", "on", "--shadow")
@@ -272,6 +316,43 @@ class TestShadowAtLogin(AutostartCase):
             f"the shadow listener is still started by {conf}", said
         )
         self.assertIn("shadow listener at login: on", said)
+
+
+class TestTheSwitchOnBroadway(unittest.TestCase):
+    """The window's switch, in tests/gtk_autostart.py, which needs a
+    display: a private Broadway one, with no screen; skipped without
+    gtk4-broadwayd."""
+
+    def test_the_switch_on_broadway(self):
+        with broadway_runtime() as runtime:
+            server, number = start_broadway(runtime)
+            if server is None:
+                self.skipTest("no gtk4-broadwayd to open windows on")
+            env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
+            env.update(
+                XDG_RUNTIME_DIR=runtime,
+                XDG_DATA_HOME=runtime,
+                GDK_BACKEND="broadway",
+                BROADWAY_DISPLAY=f":{number}",
+                GSETTINGS_BACKEND="memory",
+                GTK_A11Y="none",
+                NO_AT_BRIDGE="1",
+            )
+            try:
+                done = subprocess.run(
+                    [sys.executable, "-W", "ignore::DeprecationWarning",
+                     "-m", "unittest", "-v", "tests.gtk_autostart"],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            finally:
+                server.terminate()
+                server.wait()
+        self.assertEqual(done.returncode, 0, done.stderr[-4000:])
 
 
 if __name__ == "__main__":

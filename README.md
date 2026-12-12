@@ -28,7 +28,9 @@ Steno only notices a meeting while it is running, and it does not start itself
 at login until you ask: turn on **Start at login** in the window's menu (or
 `steno autostart on`). Hyprland, sway and niri don't run autostart entries
 unless the session was started through systemd (uwsm); there, start
-`steno gui --background` from the compositor's config instead.
+`steno gui --background` from the compositor's config instead. Where a
+compositor's config already starts it, the entry names that desktop in
+`NotShowIn`, so each desktop you log into starts one listener.
 
 From a checkout, which is how steno runs on the author's machine:
 
