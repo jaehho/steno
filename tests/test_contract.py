@@ -104,8 +104,11 @@ class TestBarSample(unittest.TestCase):
                         self.assertIn(field, line, f"{who} reads {field}")
 
     def test_only_a_recording_you_started_is_manual(self):
-        manual = [line["manual"] for line in sample_lines()]
+        """As steno prints it, not only as the sample says: with no
+        consumer pinning `manual`, nothing else compares its value."""
+        manual = [self.printed(written)["manual"] for written in PRINTED_FROM]
         self.assertEqual(manual, [True] + [False] * (len(manual) - 1))
+        self.assertEqual(manual, [line["manual"] for line in sample_lines()])
 
 
 class TestManualReachesTheBar(unittest.TestCase):

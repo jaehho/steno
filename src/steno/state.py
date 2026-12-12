@@ -156,8 +156,9 @@ def bar_json(state: dict, now: float | None = None) -> dict:
     tooltip. `class` is what the user's stylesheet colours — the recording state
     has to be unmissable, and every other state has to be quiet.
 
-    `class` and `manual` are read by other programs (`contract/`), so
-    they are only ever added to, never renamed.
+    Fields are only ever added to, never renamed: steno's own waybar
+    module keys its stylesheet on `class` and its glyph on `alt`, and
+    `contract/` pins what any other program reads (none does today).
 
     `src` is there only while a test build is the running app (a
     worktree from STENO_SRC, or a branch other than main), so the bar
