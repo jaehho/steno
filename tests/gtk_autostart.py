@@ -45,6 +45,10 @@ class TestTheSwitch(unittest.TestCase):
         system = mock.patch.object(autostart, "SYSTEM_ENTRY", config / "none")
         system.start()
         self.addCleanup(system.stop)
+        # It asks systemd, on whatever bus the test was given.
+        reads = mock.patch.object(autostart, "session_reads_autostart", lambda: True)
+        reads.start()
+        self.addCleanup(reads.stop)
         line = config / "hypr" / "hyprland.lua"
         line.parent.mkdir(parents=True)
         line.write_text('hl.exec_cmd("steno gui --background")\n')
@@ -63,11 +67,18 @@ class TestTheSwitch(unittest.TestCase):
         self.assertIn("NotShowIn=Hyprland;", autostart.user_entry().read_text())
 
     def test_off_takes_the_entry_away_and_stays_on_for_the_line(self):
-        """#61: other desktops run the entry, so off removes it; the line
-        still starts the listener here, so the switch stays on."""
+        """#61: other desktops run the entry, so off removes it, and says
+        so; the line still starts the listener here, so the switch stays
+        on."""
         self.flip(True)
         self.assertTrue(self.flip(False))
         self.assertFalse(autostart.user_entry().exists())
+        self.assertEqual(self.toasts, [
+            "Other desktops no longer start it; remove the line in hyprland.lua to stop it here",
+        ])
+
+    def test_off_with_no_entry_names_the_line(self):
+        self.assertTrue(self.flip(False))
         self.assertEqual(self.toasts, ["Started from hyprland.lua; remove that line to stop it"])
 
     def test_off_says_which_desktop_still_starts_it(self):

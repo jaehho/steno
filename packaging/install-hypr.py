@@ -18,7 +18,7 @@ import shutil
 import time
 from pathlib import Path
 
-from steno.autostart import MARK, listener_command
+from steno.autostart import MARK, listener_command, refresh
 
 CONFIG = Path.home() / ".config" / "hypr" / "hyprland.lua"
 
@@ -75,6 +75,8 @@ def main() -> None:
     copy = CONFIG.with_suffix(CONFIG.suffix + f".bak-{time.strftime('%Y%m%d-%H%M%S')}")
     shutil.copy2(CONFIG, copy)
     CONFIG.write_text(after)
+    # An entry written before the line would start a second listener.
+    refresh()
 
 
 if __name__ == "__main__":

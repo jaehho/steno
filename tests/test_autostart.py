@@ -239,6 +239,89 @@ class TestShadowAtLogin(AutostartCase):
             "it there\nstart at login: off\n"
         ))
 
+    def test_each_desktop_with_a_line_is_skipped(self):
+        self.hypr('hl.exec_cmd("steno gui --background")')
+        (self.config / "sway").mkdir()
+        (self.config / "sway" / "config").write_text("exec steno gui --background\n")
+        autostart.turn_on()
+        self.assertIn("NotShowIn=Hyprland;sway;\n", autostart.user_entry().read_text())
+
+    def test_a_shadow_entry_skipping_this_desktop_is_not_on_here(self):
+        conf = self.hypr('hl.exec_cmd("steno listen --shadow")')
+        autostart.turn_on_shadow()
+        conf.write_text("")
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}):
+            self.assertFalse(autostart.is_shadow_enabled())
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.assertTrue(autostart.is_shadow_enabled())
+
+    def test_refresh_skips_a_line_added_after_the_entry(self):
+        """`make hypr`, or a line added by hand for sway, after the
+        entry was written: refresh brings NotShowIn up to it, and takes
+        it away with the line."""
+        autostart.turn_on()
+        autostart.turn_on_shadow("/src/steno.wt/try")
+        conf = self.hypr('hl.exec_cmd("steno gui --background")\n'
+                         'hl.exec_cmd("steno listen --shadow")')
+        autostart.refresh()
+        for entry in (autostart.user_entry(), autostart.shadow_entry()):
+            self.assertIn("NotShowIn=Hyprland;\n", entry.read_text())
+        self.assertIn("STENO_SRC=/src/steno.wt/try", self.shadow_exec())
+        conf.write_text("")
+        autostart.refresh()
+        self.assertEqual(autostart.user_entry().read_text(), autostart.entry_text())
+        self.assertEqual(
+            autostart.shadow_entry().read_text(),
+            autostart.shadow_entry_text("/src/steno.wt/try"),
+        )
+
+    def test_refresh_leaves_a_hidden_entry_hidden(self):
+        self.system.parent.mkdir(parents=True)
+        self.system.write_text("[Desktop Entry]\n")
+        autostart.disable()
+        hidden = autostart.user_entry().read_text()
+        self.hypr('hl.exec_cmd("steno gui --background")')
+        autostart.refresh()
+        self.assertEqual(autostart.user_entry().read_text(), hidden)
+
+    def test_a_test_build_beside_a_shadow_line_is_named(self):
+        """#61 review: the entry is written beside the line now, and
+        other desktops run the test build."""
+        self.hypr('hl.exec_cmd("steno listen --shadow")')
+        said = self.steno("autostart", "on", "--shadow", source=TEST_BUILD)
+        self.assertIn("STENO_SRC=/src/steno.wt/46-listener", self.shadow_exec())
+        self.assertIn("the shadow runs this test build", said)
+
+    def test_off_names_shadow_lines_the_desktop_variable_skips(self):
+        conf = self.hypr('hl.exec_cmd("steno gui --background")\n'
+                         'hl.exec_cmd("steno listen --shadow")')
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            said = self.steno("autostart", "off", "--shadow")
+        self.assertIn(
+            f"the shadow listener is still started in Hyprland by {conf}; "
+            "remove that line to stop it there\n", said,
+        )
+
+    def test_off_beside_this_desktops_line_says_others_lost_the_entry(self):
+        conf = self.hypr('hl.exec_cmd("steno gui --background")')
+        self.steno("autostart", "on")
+        said = self.steno("autostart", "off")
+        self.assertFalse(autostart.user_entry().exists())
+        self.assertEqual(said, (
+            f"other desktops no longer start it\nstill started by {conf}; "
+            "remove that line to stop it\nstart at login: on\n"
+        ))
+
+    def test_two_configs_for_one_desktop_are_named_once(self):
+        """started_by_compositor and compositor_lines pick the same
+        config, so the line that starts it here is not named again as
+        another desktop's."""
+        self.hypr('hl.exec_cmd("steno gui --background")')
+        (self.config / "hypr" / "hyprland.conf").write_text("exec-once = steno gui --background\n")
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland"}):
+            said = self.steno("autostart", "off")
+        self.assertNotIn("still started in", said)
+
     def test_an_entry_that_skips_this_desktop_is_not_on_here(self):
         """The line it skipped Hyprland for has gone: nothing starts the
         listener there, until the switch writes the entry again."""

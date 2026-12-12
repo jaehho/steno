@@ -13,8 +13,10 @@ compare. Turned on from a test build, the entry runs that build's tree
 through the launcher's `STENO_SRC`. A compositor line that starts either
 counts as on in that compositor's session. The entry is written beside
 such a line all the same, with `NotShowIn` naming the desktops whose
-configs carry one, so each desktop starts one listener, by its line or by
-the entry, whichever desktop the switch was turned on from (#61).
+configs carry one, so a desktop's session starts one listener, by its
+line or by the entry, whichever desktop the switch was turned on from,
+as long as its XDG_CURRENT_DESKTOP names it (#61). `refresh` keeps
+`NotShowIn` up with lines added or removed after the entry was written.
 
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
@@ -85,6 +87,13 @@ def compositor_lines(mark: str = MARK) -> dict[str, Path]:
         if desktop not in lines and _has_line(path, mark):
             lines[desktop] = path
     return lines
+
+
+def lines_elsewhere(here: Path | None, mark: str = MARK) -> dict[str, Path]:
+    """`compositor_lines` less `here`, the line `started_by_compositor`
+    found for this desktop's session: the lines that start it only in
+    other desktops' sessions."""
+    return {desktop: line for desktop, line in compositor_lines(mark).items() if line != here}
 
 
 def _has_line(path: Path, mark: str) -> bool:
@@ -210,6 +219,13 @@ def _runs_here(path: Path) -> bool:
     return not only
 
 
+def has_entry() -> bool:
+    """Whether the user's entry starts the listener in some desktop's
+    session: written, and not hidden."""
+    entry = user_entry()
+    return entry.is_file() and not _hidden(entry)
+
+
 def is_enabled() -> bool:
     """The user's entry wins over a system one, per the XDG autostart spec."""
     if started_by_compositor() is not None:
@@ -244,11 +260,32 @@ def turn_on() -> Path | None:
     """Start the listener at login, and return the config whose line
     starts it in this desktop's session, if one does. The entry is
     written beside such a line too, skipping the desktops whose configs
-    start it, so no session starts two: deciding by the running desktop
-    instead wrote a second start where XDG_CURRENT_DESKTOP named another
-    desktop, and took away the entry another desktop needed (#61)."""
+    start it, so a session whose XDG_CURRENT_DESKTOP names its desktop
+    starts one: deciding by the running desktop instead wrote a second
+    start where the variable named another desktop, and took away the
+    entry another desktop needed (#61). A session whose variable names
+    another desktop (set for portals in the user manager, say) still
+    runs both."""
     enable()
     return started_by_compositor()
+
+
+def refresh() -> None:
+    """Bring each entry's `NotShowIn` up to the lines in the configs,
+    leaving the rest of it as written: a line added after the entry (by
+    `make hypr`, or by hand for sway and niri) would otherwise start a
+    second listener beside it."""
+    for entry, mark in ((user_entry(), MARK), (shadow_entry(), SHADOW_MARK)):
+        try:
+            text = entry.read_text()
+        except OSError:
+            continue
+        if _hidden(entry):
+            continue
+        kept = [line for line in text.splitlines() if line.partition("=")[0].strip() != "NotShowIn"]
+        fresh = "\n".join(kept + _not_show_in(sorted(compositor_lines(mark)))) + "\n"
+        if fresh != text:
+            entry.write_text(fresh)
 
 
 def turn_on_shadow(tree: str = "") -> Path | None:

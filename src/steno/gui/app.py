@@ -136,6 +136,12 @@ class App(Adw.Application):
         # Meetings kept before the marker existed, or left half-marked
         # by a crash, get the marker their meta.json asks for.
         prepare_sessions(self.root)
+        # A compositor line added by hand since the entry was written
+        # starts a second listener at the next login (#61).
+        try:
+            autostart.refresh()
+        except OSError as exc:
+            log.warning("autostart entry not refreshed: %s", exc)
         self._install_actions()
         self.bridge = EngineBridge(
             on_event=self._on_event, root=self.root, **self.engine_kw
@@ -243,6 +249,7 @@ class App(Adw.Application):
         """Start at login, as a per-user entry the user asked for."""
         want = value.get_boolean()
         compositor = autostart.started_by_compositor()
+        had_entry = autostart.has_entry()
         message = ""
         try:
             # Off takes the entry away even where a line starts the
@@ -255,12 +262,14 @@ class App(Adw.Application):
             message = f"Couldn't change the autostart entry: {exc.strerror}"
             want = autostart.is_enabled()
         else:
-            elsewhere = [
-                desktop for desktop, line in autostart.compositor_lines().items()
-                if line != compositor
-            ]
+            elsewhere = list(autostart.lines_elsewhere(compositor))
             if not want and compositor is not None:
                 message = f"Started from {compositor.name}; remove that line to stop it"
+                if had_entry:
+                    message = (
+                        "Other desktops no longer start it; remove the line "
+                        f"in {compositor.name} to stop it here"
+                    )
                 want = True
             elif not want and elsewhere:
                 message = f"Still started in {', '.join(elsewhere)} from its config"
