@@ -11,7 +11,12 @@ meetings. It is opt-in (`steno autostart on --shadow`), and turning start at
 login off removes it with the other: a shadow beside no window has nothing to
 compare. Turned on from a test build, the entry runs that build's tree
 through the launcher's `STENO_SRC`. A compositor line that starts either
-counts as on, and no entry is written beside it.
+counts as on in that compositor's session. The entry is written beside
+such a line all the same, with `NotShowIn` naming the desktops whose
+configs carry one, so a desktop's session starts one listener, by its
+line or by the entry, whichever desktop the switch was turned on from,
+as long as its XDG_CURRENT_DESKTOP names it (#61). `refresh` keeps
+`NotShowIn` up with lines added or removed after the entry was written.
 
 Headless and GTK-free, so the CLI and the tests share it with the window.
 """
@@ -67,16 +72,41 @@ def started_by_compositor(mark: str = MARK) -> Path | None:
         if desktops is not None and desktop not in desktops:
             continue
         path = _config_home() / rel
-        try:
-            text = path.read_text()
-        except OSError:
-            continue
-        for line in text.splitlines():
-            # Whole-line comments only: the mark itself contains Lua's `--`.
-            commented = line.lstrip().startswith(("--", "#", "//"))
-            if mark in line and not commented:
-                return path
+        if _has_line(path, mark):
+            return path
     return None
+
+
+def compositor_lines(mark: str = MARK) -> dict[str, Path]:
+    """Each desktop whose own config starts the listener (the shadow
+    with `mark=SHADOW_MARK`), whichever desktop is running, and that
+    config: the entry's `NotShowIn`."""
+    lines: dict[str, Path] = {}
+    for rel, desktop in COMPOSITOR_CONFIGS:
+        path = _config_home() / rel
+        if desktop not in lines and _has_line(path, mark):
+            lines[desktop] = path
+    return lines
+
+
+def lines_elsewhere(here: Path | None, mark: str = MARK) -> dict[str, Path]:
+    """`compositor_lines` less `here`, the line `started_by_compositor`
+    found for this desktop's session: the lines that start it only in
+    other desktops' sessions."""
+    return {desktop: line for desktop, line in compositor_lines(mark).items() if line != here}
+
+
+def _has_line(path: Path, mark: str) -> bool:
+    try:
+        text = path.read_text()
+    except OSError:
+        return False
+    for line in text.splitlines():
+        # Whole-line comments only: the mark itself contains Lua's `--`.
+        commented = line.lstrip().startswith(("--", "#", "//"))
+        if mark in line and not commented:
+            return True
+    return False
 
 
 def user_entry() -> Path:
@@ -110,7 +140,13 @@ def shadow_command(tree: str = "") -> str:
     return f"env STENO_SRC={tree} {command}" if tree else command
 
 
-def entry_text(hidden: bool = False) -> str:
+def _not_show_in(desktops: list[str]) -> list[str]:
+    return [f"NotShowIn={';'.join(desktops)};"] if desktops else []
+
+
+def entry_text(hidden: bool = False, not_show_in: list[str] | None = None) -> str:
+    """The listener's entry; `not_show_in` names the desktops that
+    start it from their own config."""
     lines = [
         "[Desktop Entry]",
         "Type=Application",
@@ -122,13 +158,14 @@ def entry_text(hidden: bool = False) -> str:
         "Terminal=false",
         "NoDisplay=true",
         "X-GNOME-Autostart-enabled=true",
+        *_not_show_in(not_show_in or []),
     ]
     if hidden:
         lines.append("Hidden=true")
     return "\n".join(lines) + "\n"
 
 
-def shadow_entry_text(tree: str = "") -> str:
+def shadow_entry_text(tree: str = "", not_show_in: list[str] | None = None) -> str:
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
@@ -140,7 +177,21 @@ def shadow_entry_text(tree: str = "") -> str:
         "Terminal=false",
         "NoDisplay=true",
         "X-GNOME-Autostart-enabled=true",
+        *_not_show_in(not_show_in or []),
     ]) + "\n"
+
+
+def _values(path: Path, key: str) -> list[str] | None:
+    """A key's value in an entry, split as a list; None without it."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == key:
+            return [v for v in value.strip().split(";") if v]
+    return None
 
 
 def _hidden(path: Path) -> bool:
@@ -152,57 +203,95 @@ def _hidden(path: Path) -> bool:
         return False
 
 
+def _runs_here(path: Path) -> bool:
+    """Whether this desktop's session runs the entry, decided as
+    systemd-xdg-autostart-condition does: the first desktop in
+    XDG_CURRENT_DESKTOP that `OnlyShowIn` or `NotShowIn` names decides,
+    and with none named, the variable unset included, it runs unless
+    `OnlyShowIn` is set."""
+    only = _values(path, "OnlyShowIn") or []
+    never = _values(path, "NotShowIn") or []
+    for desktop in filter(None, os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")):
+        if desktop in only:
+            return True
+        if desktop in never:
+            return False
+    return not only
+
+
+def has_entry() -> bool:
+    """Whether the user's entry starts the listener in some desktop's
+    session: written, and not hidden."""
+    entry = user_entry()
+    return entry.is_file() and not _hidden(entry)
+
+
 def is_enabled() -> bool:
     """The user's entry wins over a system one, per the XDG autostart spec."""
     if started_by_compositor() is not None:
         return True
     user = user_entry()
     if user.is_file():
-        return not _hidden(user)
+        return not _hidden(user) and _runs_here(user)
     return SYSTEM_ENTRY.is_file()
 
 
 def is_shadow_enabled() -> bool:
-    return (
-        started_by_compositor(SHADOW_MARK) is not None
-        or shadow_entry().is_file()
-    )
+    if started_by_compositor(SHADOW_MARK) is not None:
+        return True
+    entry = shadow_entry()
+    return entry.is_file() and _runs_here(entry)
 
 
 def enable() -> None:
     path = user_entry()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(entry_text())
+    path.write_text(entry_text(not_show_in=sorted(compositor_lines())))
 
 
 def enable_shadow(tree: str = "") -> None:
     """Start the shadow at login; with `tree`, that test build."""
     path = shadow_entry()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(shadow_entry_text(tree))
+    path.write_text(shadow_entry_text(tree, sorted(compositor_lines(SHADOW_MARK))))
 
 
 def turn_on() -> Path | None:
-    """Start the listener at login once: by the compositor line that starts
-    it, when there is one (its config is returned), else by the user's
-    entry. An entry beside the line would start a second wherever the
-    session reads entries too, so one written before goes."""
-    compositor = started_by_compositor()
-    if compositor is None:
-        enable()
-    else:
-        _no_entry()
-    return compositor
+    """Start the listener at login, and return the config whose line
+    starts it in this desktop's session, if one does. The entry is
+    written beside such a line too, skipping the desktops whose configs
+    start it, so a session whose XDG_CURRENT_DESKTOP names its desktop
+    starts one: deciding by the running desktop instead wrote a second
+    start where the variable named another desktop, and took away the
+    entry another desktop needed (#61). A session whose variable names
+    another desktop (set for portals in the user manager, say) still
+    runs both."""
+    enable()
+    return started_by_compositor()
+
+
+def refresh() -> None:
+    """Bring each entry's `NotShowIn` up to the lines in the configs,
+    leaving the rest of it as written: a line added after the entry (by
+    `make hypr`, or by hand for sway and niri) would otherwise start a
+    second listener beside it."""
+    for entry, mark in ((user_entry(), MARK), (shadow_entry(), SHADOW_MARK)):
+        try:
+            text = entry.read_text()
+        except OSError:
+            continue
+        if _hidden(entry):
+            continue
+        kept = [line for line in text.splitlines() if line.partition("=")[0].strip() != "NotShowIn"]
+        fresh = "\n".join(kept + _not_show_in(sorted(compositor_lines(mark)))) + "\n"
+        if fresh != text:
+            entry.write_text(fresh)
 
 
 def turn_on_shadow(tree: str = "") -> Path | None:
     """`turn_on` for the shadow listener; `tree` as for `enable_shadow`."""
-    line = started_by_compositor(SHADOW_MARK)
-    if line is None:
-        enable_shadow(tree)
-    else:
-        disable_shadow()
-    return line
+    enable_shadow(tree)
+    return started_by_compositor(SHADOW_MARK)
 
 
 def _no_entry() -> None:
