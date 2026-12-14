@@ -1,5 +1,7 @@
 # steno
 
+**Retired on 2026-12-14** (#65). Nothing replaces it. The repo is archived and takes no more changes; `steno-git` on the AUR still builds from it.
+
 Listens to your calls, keeps the other side's words on screen when you drift,
 and turns each meeting into notes and todos worth reading a week later.
 
